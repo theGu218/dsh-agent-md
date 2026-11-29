@@ -136,6 +136,8 @@ ok(!existsSync(join(dir, '.agentmd', 'session-c.md')), '子会话没有自己的
 // ---- done 必须有证据，且自动降权 ------------------------------------------
 result = await call('agentmd_update', { id: taskId, done: true }, agentA)
 ok(result.ok === false, 'done 缺 evidence 被拒绝')
+result = await call('agentmd_update', { id: taskId, done: true, evidence: '我改好了' }, agentA)
+ok(result.ok === false && result.message.includes('自述'), '自述型证据被拒绝：' + result.message)
 result = await call(
   'agentmd_update',
   { id: taskId, done: true, evidence: 'wc -l data/eval.jsonl = 30；npm test 21 passed' },
@@ -143,6 +145,23 @@ result = await call(
 )
 ok(result.ok === true && result.message.includes('权重 1'), 'done 带证据成功并自动降权')
 ok(memoryText('session-a').includes('已完成 1 条'), '注入里已完成条目折叠')
+
+// ---- 归档：不注入但可恢复 -------------------------------------------------
+result = await call('agentmd_update', { id: taskId, archive: true }, agentA)
+ok(result.ok === true, '归档成功')
+ok(!memoryText('session-a').includes('把评测集扩到 30 条'), '归档条目不出现在注入里')
+result = await call('agentmd_read', {}, agentA)
+ok(result.message.includes('归档'), 'agentmd_read 里有归档区')
+ok(result.message.includes('把评测集扩到 30 条'), '归档条目仍可查')
+result = await call('agentmd_update', { id: taskId, archive: false }, agentA)
+ok(result.ok === true, '恢复归档成功')
+ok(memoryText('session-a').includes('已完成 1 条'), '恢复后回到注入')
+
+// 未完成且无证据的条目不能归档
+result = await call('agentmd_write', { kind: 'task', text: '未完成任务', acceptance: '完成' }, agentA)
+const pendingId = /\[([0-9a-z]+)\]/.exec(result.message)[1]
+result = await call('agentmd_update', { id: pendingId, archive: true }, agentA)
+ok(result.ok === false, '未完成且无证据的条目归档被拒绝')
 
 // ---- 不再有注入字数上限 ---------------------------------------------------
 await call('agentmd_write', { kind: 'fact', text: '很长的事实'.repeat(300) }, agentA)

@@ -38,6 +38,7 @@ const MAX_EVIDENCE = 500
 const MANAGED_MARK = '<!-- dsh-agent-md:managed v1 -->'
 const META_RE = /<!--\s*m:([A-Za-z0-9]{1,16})\s+w(\d+)\s*-->/
 const TASK_SECTION_RE = /任务|待办|task|todo/i
+const ARCHIVE_SECTION_RE = /归档|archive/i
 /** 每次返回全新对象：共享的空 state 会被写入方的 push 污染，多会话下串内容。 */
 const emptyState = () => ({ entries: [], freeText: [] })
 
@@ -56,8 +57,10 @@ const RULES_TEXT = [
   '',
   '**多步任务开始前，先把计划写进记忆**：用 `agentmd_write` 把要做的事写成 task 条目（每条带验收标准），再按它逐条执行——这份记忆就是本会话的任务清单。',
   '**任务必须带验收标准**：`agentmd_write` 写 kind=task 时 `acceptance` 必填，写清"什么现象出现算完成"（例如"行数=30 且 npm test 通过"）。没有验收标准的任务等于没定义完成，工具会拒绝。',
-  '**标记完成必须有证据**：`agentmd_update` 的 done=true 必须给 `evidence`，可信度从高到低——测试/命令通过 > 产物可核对（文件、提交、行数）> 无证据的"我做了"（最后一种不能标 done，工具会拒绝）。',
-  '标记 done 会自动把权重降到 1（该结论后续仍被依赖时显式传 weight=2）；结论彻底过时再 `agentmd_forget` 删除。',
+  '**标记完成必须有证据**：`agentmd_update` 的 done=true 必须给 `evidence`，写"做了什么 → 看到什么"（命令/输出/行数/提交哈希），自述型（"我改好了"）会被工具拒绝。',
+  '**标完成前先自检三问**：用户现在来验收会看到什么？看到的东西能证明 acceptance 吗？还有他要求但我没做的部分吗？三问都过才标 done。',
+  '标记 done 会自动把权重降到 1（该结论后续仍被依赖时显式传 weight=2）。',
+  '**确认不再需要时先归档、别急着删**：`agentmd_update` archive=true 后条目不再注入但可恢复；观察几轮确认没用再 `agentmd_forget`。用户说"没做完/不对"时，把 done=false 恢复，继续做。',
   '注入里带 ⚠ 的条目是待处理的：`⚠ 未定验收` 要补 acceptance；`⚠ 已完成未降权` 要把 weight 降到 1。',
   '- 写之前先看注入的内容：同一件事用 `agentmd_update` 修改，不要重复新增；保持精简，但不要为了短而漏记关键约束。',
   '- 执行任务、写代码、做决定前以注入的记忆为准，不要凭记忆猜。',
@@ -71,10 +74,30 @@ function clampWeight(value) {
   return Math.max(1, Math.min(3, Math.round(n)))
 }
 
+/**
+ * 证据质量检查：拒绝"我做了"式自述，要求出现可核对信号（数字/命令/路径/输出）。
+ * 判断正确性没法保证，但至少让"完成"必须落到可复核的东西上。
+ */
+const SELF_CLAIM_RE = /^(我)?(已经|已)?(完成|做完|改好|搞定|处理完|弄好|写好)了?[。.!！\s]*$/i
+function checkEvidence(evidence) {
+  const text = evidence.trim()
+  if (text === '') return '标记完成必须提供 evidence：写"做了什么 → 看到什么"，例如 `wc -l data/eval.jsonl` → 30。'
+  if (SELF_CLAIM_RE.test(text)) {
+    return '这是自述而不是证据。请写可核对的内容："做了什么 → 看到什么"，例如 `npm test` → 21 passed。'
+  }
+  if (text.length < 6) return 'evidence 太短，写清"做了什么 → 看到什么"（命令、输出、行数、路径）。'
+  const hasSignal = /[0-9]|`|\/|\\|通过|输出|结果|passed|failed|行数|条|项|HTTP|exit|提交|commit/i.test(text)
+  if (!hasSignal) {
+    return 'evidence 里没有可核对的东西（数字、命令、路径或输出）。请写"做了什么 → 看到什么"。'
+  }
+  return undefined
+}
+
 function parse(text) {
   const entries = []
   const freeText = []
   let kind = 'fact'
+  let archived = false
   let current = null
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/\s+$/, '')
@@ -89,6 +112,7 @@ function parse(text) {
     }
     const heading = /^##\s+(.*)$/.exec(line)
     if (heading) {
+      archived = ARCHIVE_SECTION_RE.test(heading[1])
       kind = TASK_SECTION_RE.test(heading[1]) ? 'task' : 'fact'
       current = null
       continue
@@ -120,10 +144,11 @@ function parse(text) {
     }
     current = {
       id: meta[1].toLowerCase(),
-      kind,
+      kind: archived ? (doneMatch === null ? 'fact' : 'task') : kind,
       text: content,
       weight: clampWeight(meta[2]),
       done,
+      archived,
       acceptance: '',
       evidence: '',
     }
@@ -133,8 +158,10 @@ function parse(text) {
 }
 
 function serialize(state) {
-  const facts = state.entries.filter((entry) => entry.kind === 'fact')
-  const tasks = state.entries.filter((entry) => entry.kind === 'task')
+  const active = state.entries.filter((entry) => !entry.archived)
+  const archived = state.entries.filter((entry) => entry.archived)
+  const facts = active.filter((entry) => entry.kind === 'fact')
+  const tasks = active.filter((entry) => entry.kind === 'task')
   const out = ['# agent.md · 项目记忆', '', MANAGED_MARK, '', '## 事实与约束', '']
   const lines = (entry) => {
     const result = [
@@ -147,6 +174,10 @@ function serialize(state) {
   for (const entry of facts) out.push(...lines(entry))
   out.push('', '## 任务', '')
   for (const entry of tasks) out.push(...lines(entry))
+  if (archived.length > 0) {
+    out.push('', '## 归档（不注入；agentmd_update archive=false 可恢复）', '')
+    for (const entry of archived) out.push(...lines(entry))
+  }
   if (state.freeText.length > 0) {
     out.push('', '## 手写笔记', '')
     for (const raw of state.freeText) out.push(raw)
@@ -162,9 +193,11 @@ function clip(text, max) {
 }
 
 function renderInjection(state, file, maxChars) {
-  const pending = state.entries.filter((entry) => entry.kind === 'task' && !entry.done)
-  const done = state.entries.filter((entry) => entry.kind === 'task' && entry.done)
-  const facts = state.entries.filter((entry) => entry.kind === 'fact')
+  const active = state.entries.filter((entry) => !entry.archived)
+  const archivedCount = state.entries.length - active.length
+  const pending = active.filter((entry) => entry.kind === 'task' && !entry.done)
+  const done = active.filter((entry) => entry.kind === 'task' && entry.done)
+  const facts = active.filter((entry) => entry.kind === 'fact')
   pending.sort((a, b) => b.weight - a.weight)
   facts.sort((a, b) => b.weight - a.weight)
   const body = []
@@ -193,6 +226,9 @@ function renderInjection(state, file, maxChars) {
     }
     body.push('')
   }
+  if (archivedCount > 0) {
+    body.push(`### 已归档 ${archivedCount} 条（不注入；用 agentmd_read 可查，agentmd_update archive=false 可恢复）`, '')
+  }
   if (body.length === 0) {
     body.push('（当前会话的记忆为空；遇到重要内容时用 `agentmd_write` 记录。）', '')
   }
@@ -205,20 +241,28 @@ function renderInjection(state, file, maxChars) {
 
 function renderFull(state, file) {
   const out = [`路径：${file}`, '']
+  const active = state.entries.filter((entry) => !entry.archived)
+  const archived = state.entries.filter((entry) => entry.archived)
+  const describe = (entry) => {
+    out.push(
+      `- [${entry.id}] w${entry.weight}${entry.done ? ' 已完成' : ''}${entry.kind === 'task' && entry.acceptance === '' ? ' ⚠未定验收' : ''} ${entry.text}`,
+    )
+    if (entry.kind === 'task' && entry.acceptance) out.push(`    验收：${entry.acceptance}`)
+    if (entry.evidence) out.push(`    证据：${entry.evidence}`)
+  }
   const kinds = [
     ['task', '任务'],
     ['fact', '事实与约束'],
   ]
   for (const [kind, label] of kinds) {
-    const items = state.entries.filter((entry) => entry.kind === kind)
+    const items = active.filter((entry) => entry.kind === kind)
     out.push(`## ${label}（${items.length} 条）`)
-    for (const entry of items) {
-      out.push(
-        `- [${entry.id}] w${entry.weight}${entry.done ? ' 已完成' : ''}${entry.kind === 'task' && entry.acceptance === '' ? ' ⚠未定验收' : ''} ${entry.text}`,
-      )
-      if (entry.kind === 'task' && entry.acceptance) out.push(`    验收：${entry.acceptance}`)
-      if (entry.evidence) out.push(`    证据：${entry.evidence}`)
-    }
+    for (const entry of items) describe(entry)
+    out.push('')
+  }
+  if (archived.length > 0) {
+    out.push(`## 归档（${archived.length} 条，不注入；archive=false 可恢复）`)
+    for (const entry of archived) describe(entry)
     out.push('')
   }
   if (state.freeText.length > 0) {
@@ -438,7 +482,7 @@ export function apply(ctx, config) {
     {
       name: 'agentmd_update',
       description:
-        '按 id 修改 agent.md 里的条目：改写内容、补验收标准、调整权重、标记完成。标 done=true 必须同时给 evidence（可核对的证据：测试/命令结果、产物路径、行数等，"我做了"不算），并会自动把权重降到 1（结论仍被依赖时显式传 weight=2）。任务只是想做但还没有可核对结果时，不要标 done。',
+        '按 id 修改 agent.md 里的条目：改写内容、补验收标准、调整权重、标记完成、归档/恢复。标 done=true 必须同时给 evidence（可核对的证据：命令+输出、产物路径、行数等，"我做了"不算，工具会拒绝自述），并会自动把权重降到 1（结论仍被依赖时显式传 weight=2）。标完成前先自检：用户现在来验收会看到什么？看到的东西能证明验收标准吗？还有没做完的部分吗？archive=true 归档（不再注入、可恢复），archive=false 恢复；确认不再需要的条目先归档，别急着删。',
       parameters: {
         type: 'object',
         properties: {
@@ -447,7 +491,8 @@ export function apply(ctx, config) {
           acceptance: { type: 'string', description: '验收标准（可选，给旧任务补上）' },
           weight: { type: 'integer', enum: [1, 2, 3], description: '新权重（可选；done=true 且不传时自动降为 1）' },
           done: { type: 'boolean', description: '是否已完成（可选；true 时必须给 evidence）' },
-          evidence: { type: 'string', description: '完成证据（done=true 时必填）：测试/命令输出、产物路径、行数等可核对的东西' },
+          evidence: { type: 'string', description: '完成证据（done=true 时必填）：写"做了什么 → 看到什么"，如 `npm test` → 21 passed' },
+          archive: { type: 'boolean', description: '归档（true=不再注入但可恢复；false=恢复）。归档前会要求已有完成证据' },
         },
         required: ['id'],
         additionalProperties: false,
@@ -485,22 +530,29 @@ export function apply(ctx, config) {
         if (evidence !== '') entry.evidence = evidence
         if (input.weight !== undefined) entry.weight = clampWeight(input.weight)
         if (typeof input.done === 'boolean' && input.done) {
-          if (entry.evidence === '') {
-            return {
-              ok: false,
-              message: '标记完成必须提供 evidence：测试/命令结果、产物路径、行数等可核对的东西。"我做了"不算证据，没有证据时保持 pending。',
-            }
-          }
+          const problem = checkEvidence(entry.evidence)
+          if (problem !== undefined) return { ok: false, message: problem }
           entry.done = true
           // 完成即降权；结论仍被依赖时由调用方显式传 weight=2 覆盖。
           if (input.weight === undefined) entry.weight = 1
         } else if (typeof input.done === 'boolean') {
           entry.done = input.done
         }
+        if (typeof input.archive === 'boolean') {
+          if (input.archive && !entry.done) {
+            const problem = checkEvidence(entry.evidence)
+            if (problem !== undefined) {
+              return { ok: false, message: '归档前先确认完成：' + problem + ' 如果确实做完了，先 done=true 并给出证据再归档。' }
+            }
+            entry.done = true
+            if (entry.weight > 1) entry.weight = 1
+          }
+          entry.archived = input.archive
+        }
         saveState(file, state)
         return {
           ok: true,
-          message: `已更新 [${id}]：权重 ${entry.weight}${entry.done ? '，已完成（附证据）' : ''}`,
+          message: `已更新 [${id}]：权重 ${entry.weight}${entry.done ? '，已完成（附证据）' : ''}${entry.archived ? '，已归档（不注入，可恢复）' : ''}`,
         }
       },
     },
