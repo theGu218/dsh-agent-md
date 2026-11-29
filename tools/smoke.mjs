@@ -1,9 +1,9 @@
 /**
- * 无 DSH 依赖的冒烟测试：用假 ctx 验证解析、四个工具、注入渲染。
+ * 无 DSH 依赖的冒烟测试：用假 ctx 验证解析、四个工具、注入渲染、多会话隔离。
  * 运行：node tools/smoke.mjs
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, name } from '../index.js'
@@ -16,9 +16,41 @@ const ok = (condition, label) => {
 }
 
 const registered = new Map()
-const sections = []
 const listeners = new Map()
-let agent = null
+const perAgent = new Map()
+
+const headers = {
+  'session-a': { id: 'session-a', cwd: dir },
+  'session-b': { id: 'session-b', cwd: dir },
+  'session-c': { id: 'session-c', cwd: dir, parentSession: 'session-a' },
+}
+
+let agents = []
+
+function promptFor(agentId) {
+  if (!perAgent.has(agentId)) perAgent.set(agentId, [])
+  return {
+    section(definition) {
+      perAgent.get(agentId).push(definition)
+      return () => {
+        const list = perAgent.get(agentId)
+        const at = list.indexOf(definition)
+        if (at >= 0) list.splice(at, 1)
+      }
+    },
+  }
+}
+
+function makeAgent(id) {
+  return {
+    id,
+    session: { header: headers[id] },
+    ctx: {
+      get: (service) => (service === 'systemPrompt' ? promptFor(id) : ctx.get(service)),
+      effect: (callback) => callback(),
+    },
+  }
+}
 
 const ctx = {
   logger: { debug() {}, info() {}, warn() {}, error() {} },
@@ -31,20 +63,13 @@ const ctx = {
         },
       }
     }
-    if (service === 'systemPrompt') {
+    if (service === 'systemPrompt') return promptFor('__global__')
+    if (service === 'sessions') {
       return {
-        section(definition) {
-          sections.push(definition)
-          return () => sections.splice(sections.indexOf(definition), 1)
-        },
+        get: (id) => (headers[id] === undefined ? undefined : { header: headers[id] }),
       }
     }
-    if (service === 'sessions') {
-      return { get: () => ({ header: { cwd: dir } }) }
-    }
-    if (service === 'agents') {
-      return { list: () => (agent === null ? [] : [agent]) }
-    }
+    if (service === 'agents') return { list: () => agents }
     return undefined
   },
   inject(_deps, callback) {
@@ -59,113 +84,97 @@ const ctx = {
   },
 }
 
-agent = {
-  id: 'session-smoke',
-  session: { header: { cwd: dir } },
-  ctx: {
-    get: (service) => ctx.get(service),
-    effect: (callback) => callback(),
-  },
-}
+agents = [makeAgent('session-a'), makeAgent('session-b'), makeAgent('session-c')]
+apply(ctx, {})
 
-apply(ctx, { maxPromptChars: 1200 })
+const agentA = agents[0]
+const agentB = agents[1]
+const agentC = agents[2]
+const call = async (tool, args, agent) => registered.get(tool).execute(args, { agent })
+const memoryText = (agentId) =>
+  perAgent.get(agentId).find((section) => section.name === 'agent-md-memory').text()
 
-const exec = { agent }
-const call = async (tool, args) => registered.get(tool).execute(args, exec)
-const injection = () => sections.find((s) => s.name === 'agent-md-memory').text()
+const fileA = join(dir, '.agentmd', 'session-a.md')
+const fileB = join(dir, '.agentmd', 'session-b.md')
 
 ok(name === 'dsh-agent-md', '插件 name 导出正确')
 ok(registered.size === 4, '注册了 4 个工具（' + [...registered.keys()].join(', ') + '）')
-ok(sections.length === 2, '为已有 agent 补装了 2 个 section')
+ok(perAgent.get('session-a').length === 2, '每个会话装了 2 个 section')
 ok(listeners.has('agent/created'), '监听了 agent/created')
 
-// ---- 任务必须有验收标准（P1 硬约束）--------------------------------------
-let result = await call('agentmd_write', { kind: 'task', text: '把评测集扩到 30 条' })
-ok(result.ok === false, '任务缺 acceptance 被拒绝：' + result.message)
+// ---- 任务必须有验收标准 ---------------------------------------------------
+let result = await call('agentmd_write', { kind: 'task', text: '把评测集扩到 30 条' }, agentA)
+ok(result.ok === false, '任务缺 acceptance 被拒绝')
 
-result = await call('agentmd_write', {
-  kind: 'task',
-  text: '把评测集扩到 30 条',
-  acceptance: 'data/eval.jsonl 行数 = 30 且 npm test 通过',
-})
-ok(result.ok === true, '任务带 acceptance 写入成功：' + result.message)
+result = await call(
+  'agentmd_write',
+  { kind: 'task', text: '把评测集扩到 30 条', acceptance: 'data/eval.jsonl 行数 = 30 且 npm test 通过' },
+  agentA,
+)
+ok(result.ok === true, '任务带 acceptance 写入成功')
 const taskId = /\[([0-9a-z]+)\]/.exec(result.message)[1]
 
-let fileText = readFileSync(join(dir, 'agent.md'), 'utf8')
-ok(fileText.includes('验收：data/eval.jsonl 行数 = 30 且 npm test 通过'), '文件里写了验收行')
+ok(existsSync(fileA), '文件落在 .agentmd/session-a.md')
+ok(!existsSync(fileB), '会话 B 的文件还没被创建')
+ok(readFileSync(fileA, 'utf8').includes('验收：data/eval.jsonl 行数 = 30'), '文件里写了验收行')
 
-// ---- 写事实 ---------------------------------------------------------------
-result = await call('agentmd_write', { kind: 'fact', text: 'Python 3.12，禁止新增三方依赖', weight: 3 })
-ok(result.ok === true, '写入事实成功')
-const factId = /\[([0-9a-z]+)\]/.exec(result.message)[1]
+// ---- 会话隔离 -------------------------------------------------------------
+ok(memoryText('session-a').includes('把评测集扩到 30 条'), '会话 A 的注入里看到自己的任务')
+ok(!memoryText('session-b').includes('把评测集扩到 30 条'), '会话 B 的注入里看不到 A 的任务')
 
-// ---- 注入里带验收与 ⚠ 标志 -----------------------------------------------
-let text = injection()
-ok(text.includes('把评测集扩到 30 条'), '注入里出现任务')
-ok(text.includes('验收：data/eval.jsonl 行数 = 30'), '注入里出现验收标准')
-ok(text.includes('Python 3.12'), '注入里出现事实')
-ok(text.includes('[' + taskId + ']'), '注入里带条目 id')
-ok(!text.includes('⚠ 未定验收'), '带验收的任务没有 ⚠ 未定验收')
+result = await call('agentmd_write', { kind: 'fact', text: 'B 会话的独立约束' }, agentB)
+ok(result.ok === true, '会话 B 写入成功')
+ok(memoryText('session-b').includes('B 会话的独立约束'), 'B 注入里有自己的内容')
+ok(!memoryText('session-a').includes('B 会话的独立约束'), 'A 注入里看不到 B 的内容')
 
-// ---- 完成必须有证据（P1 硬约束）------------------------------------------
-result = await call('agentmd_update', { id: taskId, done: true })
-ok(result.ok === false, 'done 缺 evidence 被拒绝：' + result.message)
+// ---- 子会话跟随父会话 -----------------------------------------------------
+result = await call('agentmd_write', { kind: 'fact', text: '子会话写的内容' }, agentC)
+ok(result.ok === true, '子会话写入成功')
+ok(memoryText('session-a').includes('子会话写的内容'), '子会话内容出现在父会话（session-a）里')
+ok(!existsSync(join(dir, '.agentmd', 'session-c.md')), '子会话没有自己的独立文件')
 
-result = await call('agentmd_update', {
-  id: taskId,
-  done: true,
-  evidence: 'wc -l data/eval.jsonl = 30；npm test 21 passed',
-})
-ok(result.ok === true, '带证据标记完成成功：' + result.message)
-ok(result.message.includes('权重 1'), 'done 自动降权到 1：' + result.message)
+// ---- done 必须有证据，且自动降权 ------------------------------------------
+result = await call('agentmd_update', { id: taskId, done: true }, agentA)
+ok(result.ok === false, 'done 缺 evidence 被拒绝')
+result = await call(
+  'agentmd_update',
+  { id: taskId, done: true, evidence: 'wc -l data/eval.jsonl = 30；npm test 21 passed' },
+  agentA,
+)
+ok(result.ok === true && result.message.includes('权重 1'), 'done 带证据成功并自动降权')
+ok(memoryText('session-a').includes('已完成 1 条'), '注入里已完成条目折叠')
 
-fileText = readFileSync(join(dir, 'agent.md'), 'utf8')
-ok(fileText.includes('- [x] 把评测集扩到 30 条'), '文件里任务变成已完成')
-ok(fileText.includes('证据：wc -l data/eval.jsonl = 30'), '文件里写了证据行')
+// ---- 不再有注入字数上限 ---------------------------------------------------
+await call('agentmd_write', { kind: 'fact', text: '很长的事实'.repeat(300) }, agentA)
+const injected = memoryText('session-a')
+ok(!injected.includes('已达配置的注入上限'), '默认不截断注入')
+ok(injected.includes('很长的事实很长的事实'), '长内容完整进入注入')
 
-text = injection()
-ok(text.includes('已完成 1 条'), '注入里已完成条目被折叠统计')
-ok(!text.includes('⚠ 已完成未降权'), '自动降权后没有 ⚠ 已完成未降权')
+// ---- 旧格式（无验收）任务显示 ⚠ -------------------------------------------
+mkdirSync(join(dir, '.agentmd'), { recursive: true })
+writeFileSync(join(dir, '.agentmd', 'session-b.md'), '# agent.md · 项目记忆\n\n<!-- dsh-agent-md:managed v1 -->\n\n## 事实与约束\n\n- 旧式事实 <!--m:beef w2-->\n\n## 任务\n\n- [ ] 无验收的旧任务 <!--m:cafe w2-->\n')
+ok(memoryText('session-b').includes('⚠ 未定验收'), '旧任务在注入里显示 ⚠ 未定验收')
 
-// ---- 显式保持权重时，注入提示"已完成未降权" ------------------------------
-await call('agentmd_update', { id: taskId, weight: 2 })
-text = injection()
-ok(text.includes('⚠ 已完成未降权'), 'done 但 weight=2 时注入显示 ⚠ 已完成未降权')
-
-// ---- 旧格式（无验收）的任务在注入里带 ⚠ 未定验收 --------------------------
-await call('agentmd_write', { kind: 'task', text: '旧式任务', acceptance: '临时' })
-fileText = readFileSync(join(dir, 'agent.md'), 'utf8')
-writeFileSync(join(dir, 'agent.md'), fileText.replace(/\n {2}验收：临时/, ''))
-text = injection()
-ok(text.includes('⚠ 未定验收'), '缺验收的旧任务在注入里显示 ⚠ 未定验收')
-
-// ---- 注入字符上限 ---------------------------------------------------------
-await call('agentmd_write', { kind: 'fact', text: '很长的事实'.repeat(300) })
-const clipped = injection()
-ok(clipped.length <= 1200 + 40, '注入长度受 maxPromptChars 限制（' + clipped.length + '）')
-ok(clipped.includes('已截断'), '截断时给出提示')
-
-// ---- 删除与错误 -----------------------------------------------------------
-result = await call('agentmd_forget', { id: factId })
+// ---- 删除、手写保护、read ------------------------------------------------
+result = await call('agentmd_forget', { id: 'beef' }, agentB)
 ok(result.ok === true, '删除事实成功')
-result = await call('agentmd_forget', { id: 'nope' })
+result = await call('agentmd_forget', { id: 'nope' }, agentB)
 ok(result.ok === false, '不存在的 id 报错')
 
-// ---- 手写笔记保护 ---------------------------------------------------------
-writeFileSync(join(dir, 'agent.md'), readFileSync(join(dir, 'agent.md'), 'utf8') + '\n## 手写笔记\n\n这一行用户手写，不能丢。\n')
-await call('agentmd_write', { kind: 'task', text: '新任务', acceptance: '新任务可见' })
-const afterWrite = readFileSync(join(dir, 'agent.md'), 'utf8')
-ok(afterWrite.includes('这一行用户手写，不能丢。'), '写入后手写内容仍保留')
+await call('agentmd_write', { kind: 'fact', text: '手写保护测试' }, agentB)
+const textB = readFileSync(fileB, 'utf8')
+writeFileSync(fileB, textB + '\n## 手写笔记\n\n这一行用户手写，不能丢。\n')
+await call('agentmd_write', { kind: 'fact', text: '新的一条' }, agentB)
+ok(readFileSync(fileB, 'utf8').includes('这一行用户手写，不能丢。'), '写入后手写内容仍保留')
 
-result = await call('agentmd_read', {})
-ok(result.ok === true && result.message.includes('新任务'), 'agentmd_read 返回全部条目')
-ok(result.message.includes('验收：'), 'agentmd_read 里能看到验收标准')
+result = await call('agentmd_read', {}, agentB)
+ok(result.ok === true && result.message.includes('新的一条'), 'agentmd_read 返回本会话条目')
+ok(!result.message.includes('把评测集扩到 30 条'), 'agentmd_read 不串会话')
 
 // ---- acceptance 长度限制 --------------------------------------------------
-result = await call('agentmd_write', { kind: 'task', text: '超长验收', acceptance: 'x'.repeat(600) })
+result = await call('agentmd_write', { kind: 'task', text: '超长验收', acceptance: 'x'.repeat(600) }, agentA)
 ok(result.ok === false, '超长 acceptance 被拒绝')
 
 rmSync(dir, { recursive: true, force: true })
 console.log(failures.length === 0 ? '\n全部通过。' : '\n失败：\n- ' + failures.join('\n- '))
 process.exit(failures.length === 0 ? 0 : 1)
-

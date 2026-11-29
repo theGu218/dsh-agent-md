@@ -29,21 +29,22 @@ import { randomBytes } from 'node:crypto'
 
 export const name = 'dsh-agent-md'
 
-const DEFAULT_FILE = 'agent.md'
-const DEFAULT_MAX_CHARS = 4000
-const MAX_ENTRIES = 200
+const DEFAULT_DIR = '.agentmd'
+/** 0 = 注入不设上限（按会话各一份文件后，内容由用户/模型自己控制）。 */
+const DEFAULT_MAX_CHARS = 0
 const MAX_TEXT = 2000
 const MAX_ACCEPTANCE = 500
 const MAX_EVIDENCE = 500
 const MANAGED_MARK = '<!-- dsh-agent-md:managed v1 -->'
 const META_RE = /<!--\s*m:([A-Za-z0-9]{1,16})\s+w(\d+)\s*-->/
 const TASK_SECTION_RE = /任务|待办|task|todo/i
-const EMPTY_STATE = { entries: [], freeText: [] }
+/** 每次返回全新对象：共享的空 state 会被写入方的 push 污染，多会话下串内容。 */
+const emptyState = () => ({ entries: [], freeText: [] })
 
 const RULES_TEXT = [
   '## 项目记忆 agent.md',
-  '当前项目的对话与工作过程会被提炼进工作目录下的 `agent.md`，它在每次请求里自动注入（见紧随其后的一节）。',
-  '维护它用四个工具：`agentmd_write`（新增）、`agentmd_update`（按 id 改内容/权重/完成状态）、`agentmd_forget`（删除）、`agentmd_read`（读全文，注入内容可能被截断）。',
+  '当前会话有自己的一份项目记忆（工作目录下 `.agentmd/<会话>.md`），它在每次请求里自动注入（见紧随其后的一节）；不同会话互不影响。',
+  '维护它用四个工具：`agentmd_write`（新增）、`agentmd_update`（按 id 改内容/权重/完成状态）、`agentmd_forget`（删除）、`agentmd_read`（读全文）。',
   '',
   '**写之前先做三问**（三问都"是"才记）：',
   '1. 10 轮之后它还会影响某个决定吗？不会 → 不记。',
@@ -53,12 +54,13 @@ const RULES_TEXT = [
   '不该记：试错过程与报错原文、可随时重查的代码细节、工具中间输出、寒暄与情绪、密钥与隐私。',
   '权重：影响正确性且不可重查 = 3；影响风格或次要 = 2；备忘 = 1。',
   '',
+  '**多步任务开始前，先把计划写进记忆**：用 `agentmd_write` 把要做的事写成 task 条目（每条带验收标准），再按它逐条执行——这份记忆就是本会话的任务清单。',
   '**任务必须带验收标准**：`agentmd_write` 写 kind=task 时 `acceptance` 必填，写清"什么现象出现算完成"（例如"行数=30 且 npm test 通过"）。没有验收标准的任务等于没定义完成，工具会拒绝。',
   '**标记完成必须有证据**：`agentmd_update` 的 done=true 必须给 `evidence`，可信度从高到低——测试/命令通过 > 产物可核对（文件、提交、行数）> 无证据的"我做了"（最后一种不能标 done，工具会拒绝）。',
   '标记 done 会自动把权重降到 1（该结论后续仍被依赖时显式传 weight=2）；结论彻底过时再 `agentmd_forget` 删除。',
   '注入里带 ⚠ 的条目是待处理的：`⚠ 未定验收` 要补 acceptance；`⚠ 已完成未降权` 要把 weight 降到 1。',
-  '- 写之前先看注入的内容：同一件事用 `agentmd_update` 修改，不要重复新增；保持 agent.md 精简（几十条以内）。',
-  '- 执行任务、写代码、做决定前以注入的 agent.md 为准，不要凭记忆猜。',
+  '- 写之前先看注入的内容：同一件事用 `agentmd_update` 修改，不要重复新增；保持精简，但不要为了短而漏记关键约束。',
+  '- 执行任务、写代码、做决定前以注入的记忆为准，不要凭记忆猜。',
 ].join('\n')
 
 // ---------------------------------------------------------------- 文件格式
@@ -192,11 +194,13 @@ function renderInjection(state, file, maxChars) {
     body.push('')
   }
   if (body.length === 0) {
-    body.push('（agent.md 目前为空；遇到重要内容时用 `agentmd_write` 记录。）', '')
+    body.push('（当前会话的记忆为空；遇到重要内容时用 `agentmd_write` 记录。）', '')
   }
   const text = ['## agent.md · 当前记忆（自动注入）', `文件：${file}`, '', ...body].join('\n')
-  if (text.length <= maxChars) return text
-  return text.slice(0, maxChars) + '\n…（内容过长已截断，用 `agentmd_read` 查看全部）'
+  if (maxChars > 0 && text.length > maxChars) {
+    return text.slice(0, maxChars) + '\n…（已达配置的注入上限，用 `agentmd_read` 查看全部）'
+  }
+  return text
 }
 
 function renderFull(state, file) {
@@ -229,7 +233,7 @@ export function apply(ctx, config) {
   const cfg = config !== null && typeof config === 'object' ? config : {}
   const maxChars =
     Number.isFinite(cfg.maxPromptChars) && cfg.maxPromptChars > 0
-      ? Math.max(500, Math.min(20000, Math.round(cfg.maxPromptChars)))
+      ? Math.round(cfg.maxPromptChars)
       : DEFAULT_MAX_CHARS
 
   const cache = new Map()
@@ -246,16 +250,43 @@ export function apply(ctx, config) {
   }
 
   // ---- 路径与读写 ---------------------------------------------------------
+  //
+  // 一个会话一份记忆文件：<工作目录>/.agentmd/<会话id>.md
+  // 子会话（subagent）跟随父会话，避免同一个任务被拆成两份记忆。
 
-  function memoryFile(cwd) {
-    const raw = typeof cfg.memoryFile === 'string' && cfg.memoryFile.trim() !== '' ? cfg.memoryFile.trim() : DEFAULT_FILE
-    if (isAbsolute(raw)) return join(cwd, DEFAULT_FILE)
-    const root = resolve(cwd)
-    const full = resolve(root, raw)
-    if (full !== root && !full.startsWith(root + (process.platform === 'win32' ? '\\' : '/'))) {
-      return join(root, DEFAULT_FILE)
+  function fileNameFor(sessionId) {
+    const raw = String(sessionId === undefined || sessionId === null ? '' : sessionId)
+    const safe = raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
+    return (safe === '' ? 'session' : safe) + '.md'
+  }
+
+  function memoryDir(cwd) {
+    const raw = typeof cfg.memoryDir === 'string' && cfg.memoryDir.trim() !== '' ? cfg.memoryDir.trim() : DEFAULT_DIR
+    const name = isAbsolute(raw) ? DEFAULT_DIR : raw
+    return join(resolve(cwd), name)
+  }
+
+  function memoryFile(cwd, sessionId) {
+    return join(memoryDir(cwd), fileNameFor(sessionId))
+  }
+
+  function sessionKey(agent) {
+    try {
+      const sessions = ctx.get('sessions')
+      if (sessions !== undefined && typeof sessions.get === 'function') {
+        const session = sessions.get(agent.id)
+        const header = session === undefined || session === null ? undefined : session.header
+        if (header !== undefined && header !== null && typeof header.parentSession === 'string' && header.parentSession !== '') {
+          return header.parentSession
+        }
+        if (header !== undefined && header !== null && typeof header.id === 'string' && header.id !== '') {
+          return header.id
+        }
+      }
+    } catch {
+      /* 服务不可用时退回 agent.id */
     }
-    return full
+    return String(agent !== undefined && agent !== null && agent.id !== undefined ? agent.id : 'session')
   }
 
   function readState(file) {
@@ -264,7 +295,7 @@ export function apply(ctx, config) {
       stat = statSync(file)
     } catch {
       cache.delete(file)
-      return EMPTY_STATE
+      return emptyState()
     }
     const hit = cache.get(file)
     if (hit !== undefined && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
@@ -274,7 +305,7 @@ export function apply(ctx, config) {
     try {
       text = readFileSync(file, 'utf8')
     } catch {
-      return EMPTY_STATE
+      return emptyState()
     }
     const state = parse(text)
     cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, state })
@@ -327,7 +358,8 @@ export function apply(ctx, config) {
   function toolContext(exec) {
     const agent = exec === undefined || exec === null ? undefined : exec.agent
     const cwd = agent === undefined ? '' : cwdOf(agent)
-    return { cwd, file: cwd === '' ? '' : memoryFile(cwd) }
+    const file = cwd === '' ? '' : memoryFile(cwd, agent === undefined ? '' : sessionKey(agent))
+    return { cwd, file }
   }
 
   const TOOL_OUTPUT = {
@@ -383,14 +415,8 @@ export function apply(ctx, config) {
           return { ok: false, message: `acceptance 太长（${acceptance.length} 字），请压缩到 ${MAX_ACCEPTANCE} 字以内。` }
         }
         const { cwd, file } = toolContext(exec)
-        if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录，无法定位 agent.md。' }
+        if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录，无法定位记忆文件。' }
         const state = readState(file)
-        if (state.entries.length >= MAX_ENTRIES) {
-          return {
-            ok: false,
-            message: `agent.md 已有 ${state.entries.length} 条（上限 ${MAX_ENTRIES}）。先用 agentmd_update 降权/合并或 agentmd_forget 清理无用条目。`,
-          }
-        }
         const weight = clampWeight(input.weight)
         const id = newId(state.entries)
         state.entries.push({
@@ -544,7 +570,7 @@ export function apply(ctx, config) {
   function sectionFor(agent) {
     const cwd = cwdOf(agent)
     if (cwd === '') return ''
-    const file = memoryFile(cwd)
+    const file = memoryFile(cwd, sessionKey(agent))
     try {
       return renderInjection(readState(file), file, maxChars)
     } catch (err) {
