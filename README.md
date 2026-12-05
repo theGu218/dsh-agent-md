@@ -41,6 +41,17 @@
 
 **确认不再需要时先归档，别急着删**：`archive=true` 后条目不再注入，但保留在文件里、可随时恢复；观察几轮确认没用再物理删除。用户说"没做完/不对"时，把 `done=false` 恢复继续做。
 
+## 权重怎么定（v0.5.0 加固）
+
+权重不再纯靠模型写入时自述，接上了三个模型之外的信息源：
+
+- **必填选档 + w3 理由**：`agentmd_write` 必须显式给 `weight`（1–3），不再默认 3；给 3 必须附 `reason`（为什么影响正确性、为什么不可重查），写不出工具就拒。
+- **用户锁**：用户说"重要/记住/禁止"的条目 `lock=true` 锁定，模型只能升权不能降权，done 也不自动降权；解锁只能用户手改文件。手改的 lock 同样受保护。
+- **引用反馈**：每轮用到记忆调 `agentmd_touch` 上报 ids；长期没被引用的条目注入时自动降档（标记 ↓），被引用后回升。锁定者豁免，降档只改渲染不删条目。
+- **稀缺提示**：w3 条目过多时注入出现 ⚠，促模型重评降权。
+
+注入标记：`🔒`=锁定，`↓`=闲置降档，`⚠`=待处理。
+
 ## 安装
 
 要求：DSH（桌面版或 Web 版）、Node.js ≥ 22。
@@ -49,7 +60,7 @@
 2. 在 DSH 里让它安装这个目录：把目录的绝对路径告诉 agent，用插件管理器的"安装 bundle"指向该目录即可。
 3. 安装完成后插件即生效；如果提示需要重启，就重启一次 DSH。
 
-安装后模型工具列表里会出现 `agentmd_write / agentmd_update / agentmd_forget / agentmd_read`，系统提示里会多出一节"项目记忆 agent.md"。
+安装后模型工具列表里会出现 `agentmd_write / agentmd_update / agentmd_forget / agentmd_read / agentmd_touch`，系统提示里会多出一节"项目记忆 agent.md"。
 
 ## 使用
 
@@ -101,6 +112,8 @@ D:\my-project\.agentmd\session-12.md
 | --- | --- | --- |
 | `memoryDir` | `.agentmd` | 相对工作目录的存放目录；绝对路径会被忽略 |
 | `maxPromptChars` | `0`（不限） | 设正整数才限制每次注入的字符数，超出截断并提示用 `agentmd_read` |
+| `decayTurns` | `12` | 闲置多少轮降一档（仅对已跟踪引用、未锁定、未完成的条目） |
+| `w3Limit` | `5` | 活跃 w3 条目超过此数就在注入里提示重评 |
 
 ## 卸载
 
@@ -110,7 +123,7 @@ D:\my-project\.agentmd\session-12.md
 
 ```bash
 npm run check   # 语法检查
-npm test        # 37 项冒烟测试，用假 ctx 跑，不需要运行 DSH
+npm test        # 62 项冒烟测试，用假 ctx 跑，不需要运行 DSH
 ```
 
 目录：
