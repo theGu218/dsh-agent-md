@@ -1,4 +1,4 @@
 - insert:
     - id: agent-md
-      name: dsh-agent-md
+      name: '@thegu218/dsh-agent-md'
       config: {}
