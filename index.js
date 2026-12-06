@@ -10,7 +10,8 @@
  * - 五个模型工具 `agentmd_write / agentmd_update / agentmd_forget / agentmd_read / agentmd_touch`；
  * - 两个 per-agent 的 system prompt section：一固定规则、一动态内容；
  * - 条目带 id、权重（1-3）、锁定、完成标记与引用记录；权重不再纯靠模型自述：
- *   写入需显式选档（w3 附理由）、用户可锁定、闲置自动降档、引用回升。
+ *   写入需显式选档（w3 附理由）、用户可锁定、闲置自动降档（fact 豁免、w3 保底 2）、引用回升；
+ * - 工程加固：按文件写互斥、条目续行不漂移、按权重智能截断、轮次钟持久化、父子会话轮次去重。
  *
  * 不依赖任何 `@deepseek-ai/*` 包：profile 里装的插件解析不到它们，一切走 `ctx`。
  */
@@ -39,17 +40,21 @@ const MAX_REASON = 300
 const DEFAULT_DECAY_TURNS = 12
 /** 活跃 w3 条目超过此数就在注入里提示重评。 */
 const DEFAULT_W3_LIMIT = 5
+/** 锁定条目超过此数就在注入里提示重评（锁应留给用户锚点）。 */
+const DEFAULT_LOCK_LIMIT = 10
 const MANAGED_MARK = '<!-- dsh-agent-md:managed v1 -->'
+const TURN_RE = /<!--\s*dsh-agent-md:turn\s+(\d+)\s*-->/
 const META_RE = /<!--\s*m:([A-Za-z0-9]{1,16})\s+w(\d+)(?:\s+(lock))?(?:\s+u(\d+))?(?:\s+t(\d+))?\s*-->/
 const TASK_SECTION_RE = /任务|待办|task|todo/i
 const ARCHIVE_SECTION_RE = /归档|archive/i
 /** 每次返回全新对象：共享的空 state 会被写入方的 push 污染，多会话下串内容。 */
-const emptyState = () => ({ entries: [], freeText: [] })
+const emptyState = () => ({ entries: [], freeText: [], turn: 0 })
 
 /** 克隆一份 state 再改：update 可能在校验失败时拒绝，不能污染 readState 的缓存对象。 */
 const cloneState = (state) => ({
-  entries: state.entries.map((entry) => ({ ...entry })),
+  entries: state.entries.map((entry) => ({ ...entry, continuation: [...(entry.continuation || [])] })),
   freeText: [...state.freeText],
+  turn: state.turn || 0,
 })
 
 const RULES_TEXT = [
@@ -71,9 +76,9 @@ const RULES_TEXT = [
   '**标记完成必须有证据**：`agentmd_update` 的 done=true 必须给 `evidence`，写"做了什么 → 看到什么"（命令/输出/行数/提交哈希），自述型（"我改好了"）会被工具拒绝。',
   '**标完成前先自检三问**：用户现在来验收会看到什么？看到的东西能证明 acceptance 吗？还有他要求但我没做的部分吗？三问都过才标 done。',
   '标记 done 会自动把权重降到 1（锁定条目除外；该结论后续仍被依赖时显式传 weight=2）。',
-  '**每轮用到记忆就上报引用**：实际引用/依赖了某条记忆时调 `agentmd_touch` 传 ids。长期没被引用的条目注入时自动降档（标记 ↓），被引用后回升；🔒 锁定者豁免。声明权重与有效档位分离，降档只改渲染不删条目。',
+  '**每轮用到记忆就上报引用**：实际引用/依赖了某条记忆时调 `agentmd_touch` 传 ids。长期没被引用的任务条目注入时自动降档（标记 ↓），被引用后回升；🔒 锁定与 fact 条目（约束长期有效）豁免，w3 任务最多降到 2。降档只改渲染详略不删条目。轮次钟按模型装配步计（一轮工具循环可能含多步），不是用户对话轮数。',
   '**确认不再需要时先归档、别急着删**：`agentmd_update` archive=true 后条目不再注入但可恢复；观察几轮确认没用再 `agentmd_forget`。用户说"没做完/不对"时，把 done=false 恢复，继续做。',
-  '注入里的标记：🔒=已锁定，↓=闲置降档，⚠=待处理（`⚠ 未定验收` 补 acceptance；`⚠ 已完成未降权` 降 weight；`⚠ w3 偏多` 重评高权重条目把次要的降权）。',
+  '注入里的标记：🔒=已锁定，↓=闲置降档，⚠=待处理（`⚠ 未定验收` 补 acceptance；`⚠ 已完成未降权` 降 weight；`⚠ w3 偏多` 重评高权重条目把次要的降权；`⚠ 锁定偏多` 锁应留给用户锚点，请用户确认是否解锁次要条目）。',
   '- 写之前先看注入的内容：同一件事用 `agentmd_update` 修改，不要重复新增；保持精简，但不要为了短而漏记关键约束。',
   '- 执行任务、写代码、做决定前以注入的记忆为准，不要凭记忆猜。',
 ].join('\n')
@@ -87,14 +92,16 @@ function clampWeight(value) {
 }
 
 /**
- * 有效权重 = 声明权重 - 闲置降档。锁定 / 已完成 / 未跟踪引用（如手写旧条目）不降。
- * 降档只影响渲染详略，不改声明权重，被引用后自动回升（可逆）。
+ * 有效权重 = 声明权重 − 闲置降档。锁定 / 已完成 / fact（约束长期有效）/ 未跟踪引用者不降。
+ * w3 任务最多降到 2：高权重条目不该因闲置沉底。降档只影响渲染详略，
+ * 不改声明权重，被引用后自动回升（可逆）。
  */
 function effectiveWeight(entry, turn, decayTurns) {
-  if (entry.lock || entry.done || !(entry.lastUsed > 0)) return entry.weight
+  if (entry.lock || entry.done || entry.kind === 'fact' || !(entry.lastUsed > 0)) return entry.weight
   const age = Math.max(0, turn - entry.lastUsed)
   const notches = Math.floor(age / decayTurns)
-  return Math.max(1, Math.min(3, entry.weight - notches))
+  const floor = entry.weight === 3 ? 2 : 1
+  return Math.max(floor, Math.min(3, entry.weight - notches))
 }
 
 /**
@@ -122,6 +129,7 @@ function parse(text) {
   let kind = 'fact'
   let archived = false
   let current = null
+  let turn = 0
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/\s+$/, '')
     if (line.trim() === '') {
@@ -129,6 +137,11 @@ function parse(text) {
       continue
     }
     if (line.indexOf(MANAGED_MARK) >= 0) continue
+    const turnMark = TURN_RE.exec(line)
+    if (turnMark !== null) {
+      turn = Number(turnMark[1])
+      continue
+    }
     if (/^#\s/.test(line)) {
       current = null
       continue
@@ -149,7 +162,7 @@ function parse(text) {
         else current.evidence = field[2].trim()
         continue
       }
-      freeText.push(line)
+      current.continuation.push(line)
       continue
     }
     const meta = line.match(META_RE)
@@ -179,10 +192,11 @@ function parse(text) {
       lock: meta[3] === 'lock',
       uses: meta[4] === undefined ? 0 : Number(meta[4]),
       lastUsed: meta[5] === undefined ? 0 : Number(meta[5]),
+      continuation: [],
     }
     entries.push(current)
   }
-  return { entries, freeText }
+  return { entries, freeText, turn }
 }
 
 function serialize(state) {
@@ -190,7 +204,7 @@ function serialize(state) {
   const archived = state.entries.filter((entry) => entry.archived)
   const facts = active.filter((entry) => entry.kind === 'fact')
   const tasks = active.filter((entry) => entry.kind === 'task')
-  const out = ['# agent.md · 项目记忆', '', MANAGED_MARK, '', '## 事实与约束', '']
+  const out = ['# agent.md · 项目记忆', '', MANAGED_MARK, `<!-- dsh-agent-md:turn ${state.turn || 0} -->`, '', '## 事实与约束', '']
   const lines = (entry) => {
     let meta = `<!--m:${entry.id} w${entry.weight}`
     if (entry.lock) meta += ' lock'
@@ -203,6 +217,7 @@ function serialize(state) {
     if (entry.reason) result.push(`  理由：${entry.reason}`)
     if (entry.kind === 'task' && entry.acceptance) result.push(`  验收：${entry.acceptance}`)
     if (entry.evidence) result.push(`  证据：${entry.evidence}`)
+    for (const raw of entry.continuation || []) result.push(raw)
     return result
   }
   for (const entry of facts) out.push(...lines(entry))
@@ -226,7 +241,7 @@ function clip(text, max) {
   return text.length <= max ? text : text.slice(0, max) + '…'
 }
 
-function renderInjection(state, file, maxChars, turn, decayTurns, w3Limit) {
+function renderInjection(state, file, maxChars, turn, decayTurns, w3Limit, lockLimit) {
   const active = state.entries.filter((entry) => !entry.archived)
   const archivedCount = state.entries.length - active.length
   const eff = (entry) => effectiveWeight(entry, turn, decayTurns)
@@ -236,49 +251,77 @@ function renderInjection(state, file, maxChars, turn, decayTurns, w3Limit) {
   pending.sort((a, b) => eff(b) - eff(a))
   facts.sort((a, b) => eff(b) - eff(a))
   const mark = (entry) => (entry.lock ? ' 🔒' : '') + (eff(entry) < entry.weight ? ' ↓' : '')
-  const body = []
   const w3count = active.filter((entry) => entry.weight === 3).length
-  if (w3count > w3Limit) {
-    body.push(`⚠ w3 条目 ${w3count} 条偏多：重评是否都影响正确性，次要的降权`, '')
-  }
-  if (pending.length > 0) {
-    body.push('### 进行中任务')
-    for (const entry of pending) {
-      const w = eff(entry)
-      const flag = entry.acceptance ? '' : '（⚠ 未定验收）'
-      body.push(`- [${entry.id}] ${w >= 2 ? entry.text : clip(entry.text, 80)}${flag}${mark(entry)}`)
-      if (w >= 2 && entry.acceptance) body.push(`  验收：${clip(entry.acceptance, 80)}`)
+  const lockCount = active.filter((entry) => entry.lock).length
+  // 智能截断：超限时按有效档位逐级折叠（0 全量 → 1 折低档 → 2 压中档 → 3 压高档），
+  // 而不是盲目砍尾巴——高权重约束最后才被牺牲。
+  const build = (level) => {
+    const body = []
+    if (w3count > w3Limit) {
+      body.push(`⚠ w3 条目 ${w3count} 条偏多：重评是否都影响正确性，次要的降权`, '')
     }
-    body.push('')
-  }
-  if (done.length > 0) {
-    body.push(`### 已完成 ${done.length} 条`)
-    for (const entry of done.slice(0, 5)) {
-      const flag = entry.weight >= 2 ? '（⚠ 已完成未降权）' : ''
-      body.push(`- [${entry.id}] ${clip(entry.text, 40)}${flag}${entry.lock ? ' 🔒' : ''}`)
+    if (lockCount > lockLimit) {
+      body.push(`⚠ 锁定条目 ${lockCount} 条偏多：锁应留给用户锚点，请用户确认是否解锁次要条目（解锁需用户手改文件）`, '')
     }
-    if (done.length > 5) body.push(`- …还有 ${done.length - 5} 条`)
-    body.push('')
-  }
-  if (facts.length > 0) {
-    body.push('### 事实与约束')
-    for (const entry of facts) {
-      const w = eff(entry)
-      body.push(`- [${entry.id}] ${w >= 2 ? entry.text : clip(entry.text, 160)}${mark(entry)}`)
+    const shownPending = level >= 1 ? pending.filter((entry) => eff(entry) >= 2) : pending
+    if (pending.length > 0) {
+      body.push('### 进行中任务')
+      for (const entry of shownPending) {
+        const w = eff(entry)
+        const flag = entry.acceptance ? '' : '（⚠ 未定验收）'
+        let text = entry.text
+        if (w < 2) text = clip(text, 80)
+        else if (level >= 3) text = clip(text, 120)
+        else if (level >= 2 && w === 2) text = clip(text, 60)
+        body.push(`- [${entry.id}] ${text}${flag}${mark(entry)}`)
+        if (w >= 2 && entry.acceptance && !(level >= 2 && w === 2)) {
+          body.push(`  验收：${clip(entry.acceptance, 80)}`)
+        }
+      }
+      if (shownPending.length < pending.length) {
+        body.push(`- …还有 ${pending.length - shownPending.length} 条低档任务已折叠（agentmd_read 看全文）`)
+      }
+      body.push('')
     }
-    body.push('')
+    if (done.length > 0) {
+      body.push(`### 已完成 ${done.length} 条`)
+      for (const entry of done.slice(0, 5)) {
+        const flag = entry.weight >= 2 ? '（⚠ 已完成未降权）' : ''
+        body.push(`- [${entry.id}] ${clip(entry.text, 40)}${flag}${entry.lock ? ' 🔒' : ''}`)
+      }
+      if (done.length > 5) body.push(`- …还有 ${done.length - 5} 条`)
+      body.push('')
+    }
+    const shownFacts = level >= 1 ? facts.filter((entry) => eff(entry) >= 2) : facts
+    if (facts.length > 0) {
+      body.push('### 事实与约束')
+      for (const entry of shownFacts) {
+        const w = eff(entry)
+        let text = entry.text
+        if (w < 2) text = clip(text, 160)
+        else if (level >= 3) text = clip(text, 120)
+        else if (level >= 2 && w === 2) text = clip(text, 60)
+        body.push(`- [${entry.id}] ${text}${mark(entry)}`)
+      }
+      if (shownFacts.length < facts.length) {
+        body.push(`- …还有 ${facts.length - shownFacts.length} 条低档事实已折叠（agentmd_read 看全文）`)
+      }
+      body.push('')
+    }
+    if (archivedCount > 0) {
+      body.push(`### 已归档 ${archivedCount} 条（不注入；用 agentmd_read 可查，agentmd_update archive=false 可恢复）`, '')
+    }
+    if (body.length === 0) {
+      body.push('（当前会话的记忆为空；遇到重要内容时用 `agentmd_write` 记录。）', '')
+    }
+    return ['## agent.md · 当前记忆（自动注入）', `文件：${file}`, '', ...body].join('\n')
   }
-  if (archivedCount > 0) {
-    body.push(`### 已归档 ${archivedCount} 条（不注入；用 agentmd_read 可查，agentmd_update archive=false 可恢复）`, '')
+  if (!(maxChars > 0)) return build(0)
+  for (let level = 0; level <= 3; level++) {
+    const text = build(level)
+    if (text.length <= maxChars) return text
   }
-  if (body.length === 0) {
-    body.push('（当前会话的记忆为空；遇到重要内容时用 `agentmd_write` 记录。）', '')
-  }
-  const text = ['## agent.md · 当前记忆（自动注入）', `文件：${file}`, '', ...body].join('\n')
-  if (maxChars > 0 && text.length > maxChars) {
-    return text.slice(0, maxChars) + '\n…（已达配置的注入上限，用 `agentmd_read` 查看全部）'
-  }
-  return text
+  return build(3).slice(0, maxChars) + '\n…（已达配置的注入上限，用 `agentmd_read` 查看全部）'
 }
 
 function renderFull(state, file, turn, decayTurns) {
@@ -294,6 +337,7 @@ function renderFull(state, file, turn, decayTurns) {
     if (entry.reason) out.push(`    理由：${entry.reason}`)
     if (entry.kind === 'task' && entry.acceptance) out.push(`    验收：${entry.acceptance}`)
     if (entry.evidence) out.push(`    证据：${entry.evidence}`)
+    for (const raw of entry.continuation || []) out.push(raw)
     if (entry.lastUsed > 0) out.push(`    引用：${entry.uses} 次 · 最近 T${entry.lastUsed}`)
   }
   const kinds = [
@@ -321,23 +365,26 @@ function renderFull(state, file, turn, decayTurns) {
 
 export function apply(ctx, config) {
   const cfg = config !== null && typeof config === 'object' ? config : {}
-  const maxChars =
-    Number.isFinite(cfg.maxPromptChars) && cfg.maxPromptChars > 0
-      ? Math.round(cfg.maxPromptChars)
-      : DEFAULT_MAX_CHARS
-  const decayTurns =
-    Number.isFinite(cfg.decayTurns) && cfg.decayTurns > 0
-      ? Math.round(cfg.decayTurns)
-      : DEFAULT_DECAY_TURNS
-  const w3Limit =
-    Number.isFinite(cfg.w3Limit) && cfg.w3Limit > 0
-      ? Math.round(cfg.w3Limit)
-      : DEFAULT_W3_LIMIT
+  const positive = (value, fallback) =>
+    Number.isFinite(value) && value > 0 ? Math.round(value) : fallback
+  const maxChars = positive(cfg.maxPromptChars, DEFAULT_MAX_CHARS)
+  const decayTurns = positive(cfg.decayTurns, DEFAULT_DECAY_TURNS)
+  const w3Limit = positive(cfg.w3Limit, DEFAULT_W3_LIMIT)
+  const lockLimit = positive(cfg.lockLimit, DEFAULT_LOCK_LIMIT)
 
   const cache = new Map()
   const installed = new Map()
-  /** 轮次钟：每次注入渲染 +1，按文件计。零新 API，近似轮次即可驱动闲置降档。 */
+  /** 轮次钟：每次父会话装配 +1，按文件计；落盘到文件 turn 标记，重启后恢复基线。 */
   const turns = new Map()
+
+  /** 按文件写互斥：工具调用可能并发交错，读-改-写必须排队，避免丢更新。 */
+  const writeLocks = new Map()
+  function withFileLock(file, fn) {
+    const prev = writeLocks.get(file) || Promise.resolve()
+    const run = prev.then(fn, fn)
+    writeLocks.set(file, run.then(() => {}, () => {}))
+    return run
+  }
 
   function currentTurn(file) {
     return turns.get(file) || 0
@@ -396,6 +443,21 @@ export function apply(ctx, config) {
     return String(agent !== undefined && agent !== null && agent.id !== undefined ? agent.id : 'session')
   }
 
+  /** 是否子代理：子代理共享父会话的记忆文件，但其装配不推进父文件的轮次钟。 */
+  function isSubagent(agent) {
+    try {
+      const sessions = ctx.get('sessions')
+      if (sessions !== undefined && typeof sessions.get === 'function') {
+        const session = sessions.get(agent.id)
+        const header = session === undefined || session === null ? undefined : session.header
+        return typeof header?.parentSession === 'string' && header.parentSession !== ''
+      }
+    } catch {
+      /* 服务不可用时按非子代理处理 */
+    }
+    return false
+  }
+
   function readState(file) {
     let stat
     try {
@@ -415,11 +477,14 @@ export function apply(ctx, config) {
       return emptyState()
     }
     const state = parse(text)
+    // 轮次钟懒持久化：首次读到该文件时，用文件里的 turn 标记恢复基线（跨重启续计）。
+    if (!turns.has(file) && state.turn > 0) turns.set(file, state.turn)
     cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, state })
     return state
   }
 
   function saveState(file, state) {
+    state.turn = currentTurn(file)
     const text = serialize(state)
     try {
       mkdirSync(dirname(file), { recursive: true })
@@ -530,28 +595,31 @@ export function apply(ctx, config) {
         }
         const { cwd, file } = toolContext(exec)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录，无法定位记忆文件。' }
-        const state = readState(file)
-        const id = newId(state.entries)
-        const lock = input.lock === true
-        state.entries.push({
-          id,
-          kind,
-          text,
-          weight,
-          done: false,
-          archived: false,
-          acceptance: kind === 'task' ? acceptance : '',
-          evidence: '',
-          reason,
-          lock,
-          uses: 0,
-          lastUsed: Math.max(1, currentTurn(file)),
+        return withFileLock(file, () => {
+          const state = readState(file)
+          const id = newId(state.entries)
+          const lock = input.lock === true
+          state.entries.push({
+            id,
+            kind,
+            text,
+            weight,
+            done: false,
+            archived: false,
+            acceptance: kind === 'task' ? acceptance : '',
+            evidence: '',
+            reason,
+            lock,
+            uses: 0,
+            lastUsed: Math.max(1, currentTurn(file)),
+            continuation: [],
+          })
+          saveState(file, state)
+          return {
+            ok: true,
+            message: `已写入${kind === 'task' ? '任务（含验收标准）' : '事实'} [${id}]（权重 ${weight}${lock ? '，已锁定' : ''}${weight === 3 ? '，附理由' : ''}）→ ${file}`,
+          }
         })
-        saveState(file, state)
-        return {
-          ok: true,
-          message: `已写入${kind === 'task' ? '任务（含验收标准）' : '事实'} [${id}]（权重 ${weight}${lock ? '，已锁定' : ''}${weight === 3 ? '，附理由' : ''}）→ ${file}`,
-        }
       },
     },
     {
@@ -580,74 +648,76 @@ export function apply(ctx, config) {
         if (id === '') return { ok: false, message: 'id 不能为空。' }
         const { cwd, file } = toolContext(exec)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
-        const state = cloneState(readState(file))
-        const entry = state.entries.find((item) => item.id === id)
-        if (entry === undefined) {
-          return { ok: false, message: `没有 id 为 ${id} 的条目。用 agentmd_read 查看现有 id。` }
-        }
-        if (typeof input.text === 'string' && input.text.trim() !== '') {
-          if (input.text.trim().length > MAX_TEXT) {
-            return { ok: false, message: `text 太长，请压缩到 ${MAX_TEXT} 字以内。` }
+        return withFileLock(file, () => {
+          const state = cloneState(readState(file))
+          const entry = state.entries.find((item) => item.id === id)
+          if (entry === undefined) {
+            return { ok: false, message: `没有 id 为 ${id} 的条目。用 agentmd_read 查看现有 id。` }
           }
-          entry.text = input.text.trim()
-        }
-        if (typeof input.acceptance === 'string' && input.acceptance.trim() !== '') {
-          if (input.acceptance.trim().length > MAX_ACCEPTANCE) {
-            return { ok: false, message: `acceptance 太长，请压缩到 ${MAX_ACCEPTANCE} 字以内。` }
-          }
-          entry.acceptance = input.acceptance.trim()
-        }
-        if (typeof input.reason === 'string' && input.reason.trim() !== '') {
-          if (input.reason.trim().length > MAX_REASON) {
-            return { ok: false, message: `reason 太长，请压缩到 ${MAX_REASON} 字以内。` }
-          }
-          entry.reason = input.reason.trim()
-        }
-        // 锁定先处理：lock=true 上锁；lock=false 拒绝（解锁只能用户手改文件）。
-        if (typeof input.lock === 'boolean') {
-          if (input.lock) {
-            entry.lock = true
-          } else {
-            return { ok: false, message: '解锁请用户手动编辑文件移除 lock 标记；工具不允许模型自行解锁。' }
-          }
-        }
-        const evidence = typeof input.evidence === 'string' ? input.evidence.trim() : ''
-        if (evidence.length > MAX_EVIDENCE) {
-          return { ok: false, message: `evidence 太长，请压缩到 ${MAX_EVIDENCE} 字以内。` }
-        }
-        if (evidence !== '') entry.evidence = evidence
-        if (input.weight !== undefined) {
-          const nw = clampWeight(input.weight)
-          if (entry.lock && nw < entry.weight) {
-            return { ok: false, message: `已锁定条目只能升权不能降权（当前 w${entry.weight}）。确需降权请用户手动编辑文件移除 lock。` }
-          }
-          entry.weight = nw
-        }
-        if (typeof input.done === 'boolean' && input.done) {
-          const problem = checkEvidence(entry.evidence)
-          if (problem !== undefined) return { ok: false, message: problem }
-          entry.done = true
-          // 完成即降权；锁定条目豁免；结论仍被依赖时由调用方显式传 weight=2 覆盖。
-          if (input.weight === undefined && !entry.lock) entry.weight = 1
-        } else if (typeof input.done === 'boolean') {
-          entry.done = input.done
-        }
-        if (typeof input.archive === 'boolean') {
-          if (input.archive && !entry.done) {
-            const problem = checkEvidence(entry.evidence)
-            if (problem !== undefined) {
-              return { ok: false, message: '归档前先确认完成：' + problem + ' 如果确实做完了，先 done=true 并给出证据再归档。' }
+          if (typeof input.text === 'string' && input.text.trim() !== '') {
+            if (input.text.trim().length > MAX_TEXT) {
+              return { ok: false, message: `text 太长，请压缩到 ${MAX_TEXT} 字以内。` }
             }
-            entry.done = true
-            if (!entry.lock && entry.weight > 1) entry.weight = 1
+            entry.text = input.text.trim()
           }
-          entry.archived = input.archive
-        }
-        saveState(file, state)
-        return {
-          ok: true,
-          message: `已更新 [${id}]：权重 ${entry.weight}${entry.lock ? '，🔒锁定' : ''}${entry.done ? '，已完成（附证据）' : ''}${entry.archived ? '，已归档（不注入，可恢复）' : ''}`,
-        }
+          if (typeof input.acceptance === 'string' && input.acceptance.trim() !== '') {
+            if (input.acceptance.trim().length > MAX_ACCEPTANCE) {
+              return { ok: false, message: `acceptance 太长，请压缩到 ${MAX_ACCEPTANCE} 字以内。` }
+            }
+            entry.acceptance = input.acceptance.trim()
+          }
+          if (typeof input.reason === 'string' && input.reason.trim() !== '') {
+            if (input.reason.trim().length > MAX_REASON) {
+              return { ok: false, message: `reason 太长，请压缩到 ${MAX_REASON} 字以内。` }
+            }
+            entry.reason = input.reason.trim()
+          }
+          // 锁定先处理：lock=true 上锁；lock=false 拒绝（解锁只能用户手改文件）。
+          if (typeof input.lock === 'boolean') {
+            if (input.lock) {
+              entry.lock = true
+            } else {
+              return { ok: false, message: '解锁请用户手动编辑文件移除 lock 标记；工具不允许模型自行解锁。' }
+            }
+          }
+          const evidence = typeof input.evidence === 'string' ? input.evidence.trim() : ''
+          if (evidence.length > MAX_EVIDENCE) {
+            return { ok: false, message: `evidence 太长，请压缩到 ${MAX_EVIDENCE} 字以内。` }
+          }
+          if (evidence !== '') entry.evidence = evidence
+          if (input.weight !== undefined) {
+            const nw = clampWeight(input.weight)
+            if (entry.lock && nw < entry.weight) {
+              return { ok: false, message: `已锁定条目只能升权不能降权（当前 w${entry.weight}）。确需降权请用户手动编辑文件移除 lock。` }
+            }
+            entry.weight = nw
+          }
+          if (typeof input.done === 'boolean' && input.done) {
+            const problem = checkEvidence(entry.evidence)
+            if (problem !== undefined) return { ok: false, message: problem }
+            entry.done = true
+            // 完成即降权；锁定条目豁免；结论仍被依赖时由调用方显式传 weight=2 覆盖。
+            if (input.weight === undefined && !entry.lock) entry.weight = 1
+          } else if (typeof input.done === 'boolean') {
+            entry.done = input.done
+          }
+          if (typeof input.archive === 'boolean') {
+            if (input.archive && !entry.done) {
+              const problem = checkEvidence(entry.evidence)
+              if (problem !== undefined) {
+                return { ok: false, message: '归档前先确认完成：' + problem + ' 如果确实做完了，先 done=true 并给出证据再归档。' }
+              }
+              entry.done = true
+              if (!entry.lock && entry.weight > 1) entry.weight = 1
+            }
+            entry.archived = input.archive
+          }
+          saveState(file, state)
+          return {
+            ok: true,
+            message: `已更新 [${id}]：权重 ${entry.weight}${entry.lock ? '，🔒锁定' : ''}${entry.done ? '，已完成（附证据）' : ''}${entry.archived ? '，已归档（不注入，可恢复）' : ''}`,
+          }
+        })
       },
     },
     {
@@ -668,12 +738,14 @@ export function apply(ctx, config) {
         if (id === '') return { ok: false, message: 'id 不能为空。' }
         const { cwd, file } = toolContext(exec)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
-        const state = readState(file)
-        const index = state.entries.findIndex((item) => item.id === id)
-        if (index < 0) return { ok: false, message: `没有 id 为 ${id} 的条目。` }
-        const [removed] = state.entries.splice(index, 1)
-        saveState(file, state)
-        return { ok: true, message: `已删除 [${removed.id}]：${clip(removed.text, 60)}` }
+        return withFileLock(file, () => {
+          const state = readState(file)
+          const index = state.entries.findIndex((item) => item.id === id)
+          if (index < 0) return { ok: false, message: `没有 id 为 ${id} 的条目。` }
+          const [removed] = state.entries.splice(index, 1)
+          saveState(file, state)
+          return { ok: true, message: `已删除 [${removed.id}]：${clip(removed.text, 60)}` }
+        })
       },
     },
     {
@@ -711,20 +783,22 @@ export function apply(ctx, config) {
         if (ids.length === 0) return { ok: false, message: 'ids 不能为空，传本轮用到的条目 id。' }
         const { cwd, file } = toolContext(exec)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
-        const state = readState(file)
-        const turn = Math.max(1, currentTurn(file))
-        const touched = []
-        for (const id of ids) {
-          const entry = state.entries.find((item) => item.id === id)
-          if (entry !== undefined) {
-            entry.lastUsed = turn
-            entry.uses = (entry.uses || 0) + 1
-            touched.push(id)
+        return withFileLock(file, () => {
+          const state = readState(file)
+          const turn = Math.max(1, currentTurn(file))
+          const touched = []
+          for (const id of ids) {
+            const entry = state.entries.find((item) => item.id === id)
+            if (entry !== undefined) {
+              entry.lastUsed = turn
+              entry.uses = (entry.uses || 0) + 1
+              touched.push(id)
+            }
           }
-        }
-        if (touched.length === 0) return { ok: false, message: '没有匹配的条目 id。用 agentmd_read 查看现有 id。' }
-        saveState(file, state)
-        return { ok: true, message: `已上报引用 [${touched.join(', ')}]（T${turn}），闲置降档回升。` }
+          if (touched.length === 0) return { ok: false, message: '没有匹配的条目 id。用 agentmd_read 查看现有 id。' }
+          saveState(file, state)
+          return { ok: true, message: `已上报引用 [${touched.join(', ')}]（T${turn}），闲置降档回升。` }
+        })
       },
     },
   ]
@@ -754,8 +828,9 @@ export function apply(ctx, config) {
     if (cwd === '') return ''
     const file = memoryFile(cwd, sessionKey(agent))
     try {
-      bumpTurn(file)
-      return renderInjection(readState(file), file, maxChars, currentTurn(file), decayTurns, w3Limit)
+      // 子会话共享父文件：只有父会话的装配推进轮次钟，避免父+子重复计数加速降档。
+      if (!isSubagent(agent)) bumpTurn(file)
+      return renderInjection(readState(file), file, maxChars, currentTurn(file), decayTurns, w3Limit, lockLimit)
     } catch (err) {
       log('warn', 'dsh-agent-md: 渲染 agent.md 失败', err)
       return ''

@@ -1,6 +1,7 @@
 /**
  * 无 DSH 依赖的冒烟测试：用假 ctx 验证解析、五个工具、注入渲染、多会话隔离、
- * 以及 P0 权重加固（必填选档 / w3 理由 / 用户锁 / 引用反馈与闲置降档 / w3 稀缺提示）。
+ * P0 权重加固（必填选档 / w3 理由 / 用户锁 / 引用反馈与闲置降档 / w3 稀缺提示），
+ * 以及 v0.6 加固（fact 豁免 / w3 保底 / 锁稀缺 / 续行不漂移 / 轮次持久化与父子去重 / 智能截断）。
  * 运行：node tools/smoke.mjs
  */
 
@@ -219,7 +220,7 @@ result = await call('agentmd_update', { id: handId, weight: 1 }, agentA)
 ok(result.ok === false, '用户手改的 lock 同样阻止降权')
 
 // ---- 引用反馈：闲置降档 + touch 回升 --------------------------------------
-result = await call('agentmd_write', { kind: 'fact', text: '会被闲置降档的事实', weight: 3, reason: '测试用高权重事实，验证闲置降档' }, agentA)
+result = await call('agentmd_write', { kind: 'task', text: '会被闲置降档的任务', weight: 3, reason: '测试用高权重任务，验证闲置降档', acceptance: '注入出现 ↓ 且 touch 后回升' }, agentA)
 const decayId = idOf(result)
 advance('session-a', 16)
 let injA = memoryText('session-a')
@@ -253,6 +254,140 @@ await call('agentmd_write', { kind: 'fact', text: '触发落盘', weight: 1 }, a
 const rawBug = readFileSync(fileA, 'utf8')
 ok(!rawBug.includes('被拒的改动'), '被拒的 text 没有随后续写入落盘')
 ok(!lineFor(rawBug, bugId).includes('w1'), '被拒的 weight 没有随后续写入落盘')
+
+
+// ==== v0.6 反馈加固 =======================================================
+
+// ---- fact 豁免闲置降档 ----------------------------------------------------
+result = await call('agentmd_write', { kind: 'fact', text: '豁免闲置的事实约束', weight: 3, reason: '约束长期有效，不应因闲置降档' }, agentA)
+const exemptId = idOf(result)
+advance('session-a', 30)
+ok(!lineFor(memoryText('session-a'), exemptId).includes('↓'), 'fact 条目豁免闲置降档（约束长期有效）')
+
+// ---- w3 任务降档保底 2 ----------------------------------------------------
+result = await call('agentmd_write', { kind: 'task', text: '降档保底的高权重任务', weight: 3, reason: '影响正确性的任务，验证降档下限', acceptance: 'read 显示有效档位=2' }, agentA)
+const floorId = idOf(result)
+advance('session-a', 40)
+ok(lineFor(memoryText('session-a'), floorId).includes('↓'), 'w3 任务长期闲置仍显示 ↓')
+result = await call('agentmd_read', {}, agentA)
+ok(lineFor(result.message, floorId).includes('→有效2'), 'w3 任务最多降到 2（保底不沉底）')
+
+// ---- 锁稀缺提示 -----------------------------------------------------------
+for (let i = 0; i < 9; i++) {
+  await call('agentmd_write', { kind: 'fact', text: '锁稀缺测试' + i, weight: 2, lock: true }, agentA)
+}
+ok(memoryText('session-a').includes('⚠ 锁定条目'), '锁定过多时注入出现重评提示')
+
+// ---- 条目续行不漂移 -------------------------------------------------------
+let rawB2 = readFileSync(fileB, 'utf8')
+rawB2 = rawB2.replace('- 旧式高权重事实 <!--m:dead w3-->', '- 旧式高权重事实 <!--m:dead w3-->\n  这是条目下的续行细节，不能漂进手写笔记。')
+writeFileSync(fileB, rawB2)
+await call('agentmd_write', { kind: 'fact', text: '触发续行落盘', weight: 1 }, agentB)
+const afterB = readFileSync(fileB, 'utf8')
+const contIdx = afterB.indexOf('这是条目下的续行细节')
+const noteIdx = afterB.indexOf('## 手写笔记')
+ok(contIdx > afterB.indexOf('<!--m:dead') && contIdx < noteIdx, '续行留在所属条目下（手写笔记段之前）')
+ok(!afterB.slice(noteIdx).includes('这是条目下的续行细节'), '续行没有漂进手写笔记段')
+result = await call('agentmd_read', {}, agentB)
+ok(result.message.includes('这是条目下的续行细节'), 'agentmd_read 能看到续行')
+
+// ==== v0.6 轮次钟 =========================================================
+
+const tOf = (r) => Number(/T(\d+)/.exec(r.message)[1])
+
+// ---- 父子会话轮次去重 -----------------------------------------------------
+const t0 = tOf(await call('agentmd_touch', { ids: [w3Id] }, agentA))
+memoryText('session-c')
+memoryText('session-c')
+const t1 = tOf(await call('agentmd_touch', { ids: [w3Id] }, agentA))
+ok(t1 === t0, '子会话装配不推进父文件轮次钟')
+memoryText('session-a')
+const t2 = tOf(await call('agentmd_touch', { ids: [w3Id] }, agentA))
+ok(t2 === t0 + 1, '父会话装配正常推进轮次')
+
+// ---- 轮次标记落盘 + 重启恢复基线 ------------------------------------------
+ok(/<!--\s*dsh-agent-md:turn\s+\d+\s*-->/.test(readFileSync(fileA, 'utf8')), '文件里写了 turn 标记')
+
+function makeHarness(cfg, cwd, sessionId) {
+  const reg = new Map()
+  const per = new Map()
+  const hdr = { id: sessionId, cwd }
+  const prompt = () => {
+    if (!per.has(sessionId)) per.set(sessionId, [])
+    return {
+      section(d) {
+        per.get(sessionId).push(d)
+        return () => {
+          const list = per.get(sessionId)
+          const at = list.indexOf(d)
+          if (at >= 0) list.splice(at, 1)
+        }
+      },
+    }
+  }
+  const hctx = {
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    get(sv) {
+      if (sv === 'tools') return { register(d) { reg.set(d.name, d); return () => reg.delete(d.name) } }
+      if (sv === 'systemPrompt') return prompt()
+      if (sv === 'sessions') return { get: (id) => (id === sessionId ? { header: hdr } : undefined) }
+      if (sv === 'agents') return { list: () => [hagent] }
+      return undefined
+    },
+    inject(_d, cb) { cb(hctx) },
+    on() { return () => {} },
+    effect(cb) { return cb() },
+  }
+  const hagent = {
+    id: sessionId,
+    session: { header: hdr },
+    ctx: {
+      get: (sv) => (sv === 'systemPrompt' ? prompt() : hctx.get(sv)),
+      effect: (cb) => cb(),
+    },
+  }
+  apply(hctx, cfg)
+  return {
+    call: (tool, args) => reg.get(tool).execute(args, { agent: hagent }),
+    mem: () => per.get(sessionId).find((x) => x.name === 'agent-md-memory').text(),
+  }
+}
+
+const reload = makeHarness({}, dir, 'session-a')
+const tReload = tOf(await reload.call('agentmd_touch', { ids: [w3Id] }))
+ok(tReload === t2 && t2 > 30, '重启后从文件恢复轮次基线（T' + tReload + '）')
+
+// ==== v0.6 智能截断（独立 ctx） ============================================
+const truncDir = mkdtempSync(join(tmpdir(), 'dsh-agent-md-trunc-'))
+const trunc = makeHarness({ maxPromptChars: 520 }, truncDir, 'trunc-a')
+await trunc.call('agentmd_write', { kind: 'fact', text: '高权重约束'.repeat(60), weight: 3, reason: '影响正确性且不可重查的硬约束' })
+await trunc.call('agentmd_write', { kind: 'fact', text: '低权重备忘'.repeat(60), weight: 1 })
+let tt = trunc.mem()
+ok(tt.length <= 520, '智能截断后注入在上限内（' + tt.length + '）')
+ok(tt.includes('高权重约束'.repeat(60)), 'w3 内容截断后仍完整')
+ok(!tt.includes('低权重备忘'), '低档（w1）条目先被折叠')
+ok(tt.includes('已折叠'), '折叠数量提示存在')
+rmSync(truncDir, { recursive: true, force: true })
+
+const trunc2Dir = mkdtempSync(join(tmpdir(), 'dsh-agent-md-trunc2-'))
+const trunc2 = makeHarness({ maxPromptChars: 600 }, trunc2Dir, 'trunc-b')
+await trunc2.call('agentmd_write', { kind: 'fact', text: '高权重约束'.repeat(50), weight: 3, reason: '影响正确性且不可重查的硬约束' })
+await trunc2.call('agentmd_write', { kind: 'fact', text: '中权重细节'.repeat(60), weight: 2 })
+await trunc2.call('agentmd_write', { kind: 'fact', text: '低权重备忘'.repeat(60), weight: 1 })
+tt = trunc2.mem()
+ok(tt.length <= 600, '三档齐全时仍在限内（' + tt.length + '）')
+ok(tt.includes('高权重约束'.repeat(50)), 'w3 仍不被压缩')
+ok(tt.includes('中权重细节') && !tt.includes('中权重细节'.repeat(60)), 'w2 文本被压缩（第 2 级）')
+ok(!tt.includes('低权重备忘'), 'w1 仍被折叠')
+rmSync(trunc2Dir, { recursive: true, force: true })
+
+const tinyDir = mkdtempSync(join(tmpdir(), 'dsh-agent-md-tiny-'))
+const tiny = makeHarness({ maxPromptChars: 200 }, tinyDir, 'tiny-a')
+await tiny.call('agentmd_write', { kind: 'fact', text: '超长约束'.repeat(60), weight: 3, reason: '验证最终硬切兜底' })
+const tinyText = tiny.mem()
+ok(tinyText.includes('已达配置的注入上限'), '第 3 级仍超限则硬切兜底并提示')
+ok(tinyText.length <= 260, '硬切长度受控（' + tinyText.length + '）')
+rmSync(tinyDir, { recursive: true, force: true })
 
 rmSync(dir, { recursive: true, force: true })
 console.log(failures.length === 0 ? '\n全部通过。' : '\n失败：\n- ' + failures.join('\n- '))
