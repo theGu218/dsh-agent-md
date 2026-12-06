@@ -1,7 +1,8 @@
 /**
  * 无 DSH 依赖的冒烟测试：用假 ctx 验证解析、五个工具、注入渲染、多会话隔离、
  * P0 权重加固（必填选档 / w3 理由 / 用户锁 / 引用反馈与闲置降档 / w3 稀缺提示），
- * 以及 v0.6 加固（fact 豁免 / w3 保底 / 锁稀缺 / 续行不漂移 / 轮次持久化与父子去重 / 智能截断）。
+ * v0.6 加固（fact 豁免 / w3 保底 / 锁稀缺 / 续行不漂移 / 轮次持久化与父子去重 / 智能截断），
+ * 以及 v0.7（双层 project.md 记忆 / 真实验收命令 / 相关性与隐式引用）。
  * 运行：node tools/smoke.mjs
  */
 
@@ -308,7 +309,7 @@ ok(t2 === t0 + 1, '父会话装配正常推进轮次')
 // ---- 轮次标记落盘 + 重启恢复基线 ------------------------------------------
 ok(/<!--\s*dsh-agent-md:turn\s+\d+\s*-->/.test(readFileSync(fileA, 'utf8')), '文件里写了 turn 标记')
 
-function makeHarness(cfg, cwd, sessionId) {
+function makeHarness(cfg, cwd, sessionId, events) {
   const reg = new Map()
   const per = new Map()
   const hdr = { id: sessionId, cwd }
@@ -330,7 +331,7 @@ function makeHarness(cfg, cwd, sessionId) {
     get(sv) {
       if (sv === 'tools') return { register(d) { reg.set(d.name, d); return () => reg.delete(d.name) } }
       if (sv === 'systemPrompt') return prompt()
-      if (sv === 'sessions') return { get: (id) => (id === sessionId ? { header: hdr } : undefined) }
+      if (sv === 'sessions') return { get: (id) => (id === sessionId ? { header: hdr, snapshotEvents: () => (Array.isArray(events) ? events : []) } : undefined) }
       if (sv === 'agents') return { list: () => [hagent] }
       return undefined
     },
@@ -388,6 +389,72 @@ const tinyText = tiny.mem()
 ok(tinyText.includes('已达配置的注入上限'), '第 3 级仍超限则硬切兜底并提示')
 ok(tinyText.length <= 260, '硬切长度受控（' + tinyText.length + '）')
 rmSync(tinyDir, { recursive: true, force: true })
+
+
+// ==== v0.7 双层记忆 =======================================================
+const projFile = join(dir, '.agentmd', 'project.md')
+result = await call('agentmd_write', { kind: 'fact', text: '项目全局禁止引入任何UI框架', weight: 3, reason: '跨会话的项目级硬约束', scope: 'project' }, agentA)
+ok(result.ok === true, '写入项目共识层成功')
+const projId = idOf(result)
+ok(existsSync(projFile), 'project.md 落在共享目录')
+ok(memoryText('session-a').includes('项目共识') && memoryText('session-a').includes('项目全局禁止引入任何UI框架'), 'A 注入含项目共识')
+ok(memoryText('session-b').includes('项目全局禁止引入任何UI框架'), 'B 也看到同一项目共识（跨会话共享）')
+result = await call('agentmd_write', { kind: 'task', text: '任务不该进项目层', weight: 2, acceptance: 'x', scope: 'project' }, agentA)
+ok(result.ok === false, '项目层拒绝任务（只记事实）')
+result = await call('agentmd_read', { scope: 'project' }, agentA)
+ok(result.message.includes('项目全局禁止引入任何UI框架'), 'read scope=project 读项目层')
+ok(!result.message.includes('把评测集扩到 30 条'), '项目层 read 不串会话任务')
+result = await call('agentmd_forget', { id: projId, scope: 'project' }, agentB)
+ok(result.ok === true, 'B 能删除项目共识（共享）')
+ok(!memoryText('session-a').includes('项目全局禁止引入任何UI框架'), '删除后项目共识从 A 注入消失')
+
+// ==== v0.7 真实验收命令 ===================================================
+const vDir = mkdtempSync(join(tmpdir(), 'dsh-agent-md-verify-'))
+const vOff = makeHarness({}, vDir, 'v-off')
+let vr = await vOff.call('agentmd_write', { kind: 'task', text: '待验收任务', weight: 2, acceptance: '命令 exit 0' })
+const vTaskId = idOf(vr)
+vr = await vOff.call('agentmd_update', { id: vTaskId, done: true, verify: { command: 'node', args: ['-e', "console.log('ok')"] } })
+ok(vr.ok === false && vr.message.includes('未启用'), 'allowVerify 未开启时 verify 被拒')
+const vOn = makeHarness({ allowVerify: true }, vDir, 'v-on')
+vr = await vOn.call('agentmd_write', { kind: 'task', text: '待真实验收任务', weight: 2, acceptance: 'node exit 0' })
+const vOnId = idOf(vr)
+vr = await vOn.call('agentmd_update', { id: vOnId, done: true, verify: { command: 'node', args: ['-e', "console.log('verified-ok')"] } })
+ok(vr.ok === true, 'allowVerify 开启 + 命令 exit 0 → 完成成功')
+vr = await vOn.call('agentmd_read', {})
+ok(vr.message.includes('verified-ok'), '真实命令输出被写为证据')
+vr = await vOn.call('agentmd_write', { kind: 'task', text: '会失败的任务', weight: 2, acceptance: 'exit 0' })
+const vFailId = idOf(vr)
+vr = await vOn.call('agentmd_update', { id: vFailId, done: true, verify: { command: 'node', args: ['-e', 'process.exit(3)'] } })
+ok(vr.ok === false && vr.message.includes('exit 3'), '命令非零退出 → 拒绝完成')
+vr = await vOn.call('agentmd_update', { id: vFailId, done: true, verify: { command: 'rm', args: ['-rf', '/'] } })
+ok(vr.ok === false && vr.message.includes('允许列表'), '白名单外命令被拒（且不执行）')
+vr = await vOn.call('agentmd_update', { id: vFailId, done: true, verify: { command: 'node; rm', args: [] } })
+ok(vr.ok === false, '带 shell 语法的命令名被拒')
+rmSync(vDir, { recursive: true, force: true })
+
+// ==== v0.7 相关性与隐式引用 ===============================================
+const rDir = mkdtempSync(join(tmpdir(), 'dsh-agent-md-rel-'))
+const relEvents = [{ role: 'user', content: '记住，项目全局禁止引入任何UI框架，这是硬约束' }]
+const rel = makeHarness({}, rDir, 'rel-a', relEvents)
+let rr = await rel.call('agentmd_write', { kind: 'fact', text: '项目全局禁止引入任何UI框架', weight: 2 })
+const relHotId = idOf(rr)
+rr = await rel.call('agentmd_write', { kind: 'fact', text: '完全无关的天气备忘', weight: 2 })
+const relColdId = idOf(rr)
+const rt = rel.mem()
+ok(lineFor(rt, relHotId).includes('🎯'), '与当前对话相关的条目标 🎯')
+ok(!lineFor(rt, relColdId).includes('🎯'), '无关条目不标 🎯')
+rmSync(rDir, { recursive: true, force: true })
+
+const impDir = mkdtempSync(join(tmpdir(), 'dsh-agent-md-imp-'))
+const imp1 = makeHarness({}, impDir, 'imp-a')
+let ir = await imp1.call('agentmd_write', { kind: 'task', text: '被隐式引用的任务', weight: 3, reason: '测试隐式引用的高权重任务', acceptance: '隐式引用后不降档' })
+const impId = idOf(ir)
+for (let i = 0; i < 30; i++) imp1.mem()
+await imp1.call('agentmd_write', { kind: 'fact', text: '触发轮次落盘', weight: 1 })
+ok(lineFor(imp1.mem(), impId).includes('↓'), '无隐式引用时 w3 任务闲置降档（对照）')
+const imp2 = makeHarness({}, impDir, 'imp-a', [{ role: 'assistant', content: '参考了 [' + impId + '] 完成设计' }])
+ok(!lineFor(imp2.mem(), impId).includes('↓'), '历史出现 [id] → 隐式引用续温，不再降档')
+rmSync(impDir, { recursive: true, force: true })
 
 rmSync(dir, { recursive: true, force: true })
 console.log(failures.length === 0 ? '\n全部通过。' : '\n失败：\n- ' + failures.join('\n- '))

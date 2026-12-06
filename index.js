@@ -26,6 +26,10 @@ import {
 } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 export const name = 'dsh-agent-md'
 
@@ -42,6 +46,9 @@ const DEFAULT_DECAY_TURNS = 12
 const DEFAULT_W3_LIMIT = 5
 /** 锁定条目超过此数就在注入里提示重评（锁应留给用户锚点）。 */
 const DEFAULT_LOCK_LIMIT = 10
+/** 真实验收命令默认白名单（仅裸命令名，无 shell）。需 allowVerify=true 才启用。 */
+const DEFAULT_VERIFY_ALLOWLIST = ['npm', 'node', 'git', 'wc']
+const DEFAULT_VERIFY_TIMEOUT = 30000
 const MANAGED_MARK = '<!-- dsh-agent-md:managed v1 -->'
 const TURN_RE = /<!--\s*dsh-agent-md:turn\s+(\d+)\s*-->/
 const META_RE = /<!--\s*m:([A-Za-z0-9]{1,16})\s+w(\d+)(?:\s+(lock))?(?:\s+u(\d+))?(?:\s+t(\d+))?\s*-->/
@@ -241,16 +248,63 @@ function clip(text, max) {
   return text.length <= max ? text : text.slice(0, max) + '…'
 }
 
-function renderInjection(state, file, maxChars, turn, decayTurns, w3Limit, lockLimit) {
+/** 从历史事件里提取纯文本（防御式：覆盖常见字段，未知结构返回空串）。 */
+function eventText(ev) {
+  if (typeof ev === 'string') return ev
+  if (ev === null || typeof ev !== 'object') return ''
+  const parts = []
+  const push = (x) => { if (typeof x === 'string' && x !== '') parts.push(x) }
+  push(ev.text)
+  push(ev.delta)
+  if (typeof ev.content === 'string') push(ev.content)
+  else if (Array.isArray(ev.content)) {
+    for (const c of ev.content) {
+      if (typeof c === 'string') push(c)
+      else if (c !== null && typeof c === 'object') push(c.text)
+    }
+  }
+  if (ev.message !== null && typeof ev.message === 'object') {
+    push(ev.message.text)
+    if (typeof ev.message.content === 'string') push(ev.message.content)
+  }
+  return parts.join('\n')
+}
+
+/** 字符二元组集合（无依赖的中文相关度近似）。 */
+function bigrams(text) {
+  const set = new Set()
+  const t = text.replace(/\s+/g, '')
+  for (let i = 0; i + 1 < t.length; i++) set.add(t.slice(i, i + 2))
+  return set
+}
+
+/** 相关度 = 条目二元组在当前上下文二元组里命中的比例（0–1）。 */
+function relevanceScore(text, ctxGrams) {
+  if (ctxGrams === null || ctxGrams.size === 0) return 0
+  const grams = bigrams(text)
+  if (grams.size === 0) return 0
+  let hit = 0
+  for (const g of grams) if (ctxGrams.has(g)) hit++
+  return hit / grams.size
+}
+
+function renderInjection(state, file, maxChars, turn, decayTurns, w3Limit, lockLimit, ctxText) {
   const active = state.entries.filter((entry) => !entry.archived)
   const archivedCount = state.entries.length - active.length
   const eff = (entry) => effectiveWeight(entry, turn, decayTurns)
+  // 相关度：与当前对话二元组重叠 ≥0.35 标 🎯，同权重时排前（权重仍优先）。
+  const ctxGrams = typeof ctxText === 'string' && ctxText !== '' ? bigrams(ctxText) : null
+  const hotSet = new Set()
+  if (ctxGrams !== null) {
+    for (const entry of active) if (relevanceScore(entry.text, ctxGrams) >= 0.35) hotSet.add(entry.id)
+  }
+  const hot = (entry) => hotSet.has(entry.id)
   const pending = active.filter((entry) => entry.kind === 'task' && !entry.done)
   const done = active.filter((entry) => entry.kind === 'task' && entry.done)
   const facts = active.filter((entry) => entry.kind === 'fact')
-  pending.sort((a, b) => eff(b) - eff(a))
-  facts.sort((a, b) => eff(b) - eff(a))
-  const mark = (entry) => (entry.lock ? ' 🔒' : '') + (eff(entry) < entry.weight ? ' ↓' : '')
+  pending.sort((a, b) => eff(b) - eff(a) || (hot(b) ? 1 : 0) - (hot(a) ? 1 : 0))
+  facts.sort((a, b) => eff(b) - eff(a) || (hot(b) ? 1 : 0) - (hot(a) ? 1 : 0))
+  const mark = (entry) => (entry.lock ? ' 🔒' : '') + (eff(entry) < entry.weight ? ' ↓' : '') + (hot(entry) ? ' 🎯' : '')
   const w3count = active.filter((entry) => entry.weight === 3).length
   const lockCount = active.filter((entry) => entry.lock).length
   // 智能截断：超限时按有效档位逐级折叠（0 全量 → 1 折低档 → 2 压中档 → 3 压高档），
@@ -361,6 +415,19 @@ function renderFull(state, file, turn, decayTurns) {
   return out.join('\n')
 }
 
+/** 项目共识层渲染：跨会话共享的事实/约束/决定，排在会话记忆之前。事实不降档。 */
+function renderProject(state) {
+  const facts = state.entries.filter((entry) => !entry.archived && entry.kind === 'fact')
+  if (facts.length === 0) return ''
+  facts.sort((a, b) => b.weight - a.weight)
+  const lines = ['### 项目共识（跨会话共享 · project.md）']
+  for (const entry of facts) {
+    lines.push(`- [${entry.id}] ${clip(entry.text, 160)}${entry.lock ? ' 🔒' : ''}`)
+  }
+  lines.push('')
+  return lines.join('\n')
+}
+
 // ---------------------------------------------------------------- 插件主体
 
 export function apply(ctx, config) {
@@ -371,6 +438,13 @@ export function apply(ctx, config) {
   const decayTurns = positive(cfg.decayTurns, DEFAULT_DECAY_TURNS)
   const w3Limit = positive(cfg.w3Limit, DEFAULT_W3_LIMIT)
   const lockLimit = positive(cfg.lockLimit, DEFAULT_LOCK_LIMIT)
+  // 真实验收命令：默认关闭；开启后仅允许白名单里的裸命令，execFile 无 shell、带超时。
+  const allowVerify = cfg.allowVerify === true
+  const verifyAllowlist =
+    Array.isArray(cfg.verifyAllowlist) && cfg.verifyAllowlist.length > 0
+      ? cfg.verifyAllowlist.map((x) => String(x))
+      : DEFAULT_VERIFY_ALLOWLIST
+  const verifyTimeout = positive(cfg.verifyTimeoutMs, DEFAULT_VERIFY_TIMEOUT)
 
   const cache = new Map()
   const installed = new Map()
@@ -391,6 +465,41 @@ export function apply(ctx, config) {
   }
   function bumpTurn(file) {
     turns.set(file, currentTurn(file) + 1)
+  }
+
+  /** 真实验收命令：仅 allowVerify 开启时执行；裸命令名 + 白名单 + execFile（无 shell）+ 超时。 */
+  async function runVerify(verify, cwd) {
+    if (!allowVerify) {
+      return { ok: false, message: '真实验收命令未启用（配置 allowVerify=true 才可用）。当前请用可核对的 evidence 文本标完成。' }
+    }
+    const v = verify !== null && typeof verify === 'object' ? verify : {}
+    const command = typeof v.command === 'string' ? v.command.trim() : ''
+    if (command === '' || /[\s/\\]/.test(command)) {
+      return { ok: false, message: 'verify.command 必须是白名单里的裸命令名（如 npm/node/git），不能带路径、空格或 shell 语法。' }
+    }
+    if (!verifyAllowlist.includes(command)) {
+      return { ok: false, message: `命令 ${command} 不在允许列表（${verifyAllowlist.join(', ')}）。可在配置 verifyAllowlist 增补。` }
+    }
+    const args = Array.isArray(v.args) ? v.args.map((x) => String(x)) : []
+    if (args.length > 32 || args.some((x) => x.length > 500)) {
+      return { ok: false, message: 'verify.args 过长或过多。' }
+    }
+    try {
+      const { stdout } = await execFileAsync(command, args, {
+        cwd,
+        timeout: verifyTimeout,
+        windowsHide: true,
+        shell: false,
+        maxBuffer: 1024 * 1024,
+      })
+      const out = (stdout || '').trim()
+      const evidence = '验证命令 ' + command + (args.length > 0 ? ' ' + args.join(' ') : '') + ' → exit 0' + (out !== '' ? '\n' + clip(out, 300) : '')
+      return { ok: true, evidence }
+    } catch (err) {
+      const code = err && err.code !== undefined ? err.code : '?'
+      const detail = ((err && (err.stderr || err.stdout)) || (err && err.message) || String(err)).toString().trim()
+      return { ok: false, message: `验收命令失败（exit ${code}）：${clip(detail, 300)}。完成被拒绝，请修复后重试。` }
+    }
   }
 
   function log(level, text, err) {
@@ -422,6 +531,11 @@ export function apply(ctx, config) {
 
   function memoryFile(cwd, sessionId) {
     return join(memoryDir(cwd), fileNameFor(sessionId))
+  }
+
+  /** 项目共识层：同一工作目录下所有会话共享，只记事实/约束/决定（跨会话持久）。 */
+  function projectFile(cwd) {
+    return join(memoryDir(cwd), 'project.md')
   }
 
   function sessionKey(agent) {
@@ -456,6 +570,36 @@ export function apply(ctx, config) {
       /* 服务不可用时按非子代理处理 */
     }
     return false
+  }
+
+  /** 读最近对话文本（防御式：优先同步 snapshotEvents，取不到返回空串 → 相关性/隐式引用静默降级）。 */
+  function recentContext(agent) {
+    try {
+      const sessions = ctx.get('sessions')
+      if (sessions === undefined || typeof sessions.get !== 'function') return ''
+      const session = sessions.get(agent.id)
+      if (session === undefined || session === null || typeof session.snapshotEvents !== 'function') return ''
+      const events = session.snapshotEvents()
+      if (!Array.isArray(events)) return ''
+      const texts = []
+      for (const ev of events.slice(-40)) {
+        const t = eventText(ev)
+        if (t !== '') texts.push(t)
+      }
+      return texts.join('\n').slice(-4000)
+    } catch {
+      return ''
+    }
+  }
+
+  /** 隐式引用：最近历史出现 [id] 就刷新该条目 lastUsed（只改内存缓存，随下次工具落盘，避免每次装配写文件）。 */
+  function implicitTouch(state, file, ctxText) {
+    if (ctxText === '') return
+    const turn = Math.max(1, currentTurn(file))
+    for (const entry of state.entries) {
+      if (entry.archived || entry.done || entry.lock) continue
+      if (ctxText.includes('[' + entry.id + ']')) entry.lastUsed = turn
+    }
   }
 
   function readState(file) {
@@ -527,10 +671,11 @@ export function apply(ctx, config) {
 
   // ---- 工具 ---------------------------------------------------------------
 
-  function toolContext(exec) {
+  function toolContext(exec, scope) {
     const agent = exec === undefined || exec === null ? undefined : exec.agent
     const cwd = agent === undefined ? '' : cwdOf(agent)
-    const file = cwd === '' ? '' : memoryFile(cwd, agent === undefined ? '' : sessionKey(agent))
+    if (cwd === '') return { cwd: '', file: '' }
+    const file = scope === 'project' ? projectFile(cwd) : memoryFile(cwd, sessionKey(agent))
     return { cwd, file }
   }
 
@@ -563,6 +708,7 @@ export function apply(ctx, config) {
           reason: { type: 'string', description: 'weight=3 时必填：一行理由，为什么影响正确性、为什么不可重查' },
           acceptance: { type: 'string', description: '验收标准（kind=task 时必填）：写清"什么现象出现算完成"' },
           lock: { type: 'boolean', description: '锁定（用户锚点）：true 后模型只能升权不能降权，解锁需用户手改文件' },
+          scope: { type: 'string', enum: ['session', 'project'], description: '记忆层：session=本会话（默认），project=跨会话项目共识（只记事实/约束/决定）' },
         },
         required: ['kind', 'text', 'weight'],
         additionalProperties: false,
@@ -570,6 +716,9 @@ export function apply(ctx, config) {
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const kind = input.kind === 'task' ? 'task' : 'fact'
+        if (input.scope === 'project' && kind === 'task') {
+          return { ok: false, message: '项目共识层（project.md）只记事实/约束/决定；任务请写在会话层（scope=session）。' }
+        }
         const text = typeof input.text === 'string' ? input.text.trim() : ''
         if (text === '') return { ok: false, message: 'text 不能为空。' }
         if (text.length > MAX_TEXT) {
@@ -593,7 +742,7 @@ export function apply(ctx, config) {
         if (reason.length > MAX_REASON) {
           return { ok: false, message: `reason 太长（${reason.length} 字），请压缩到 ${MAX_REASON} 字以内。` }
         }
-        const { cwd, file } = toolContext(exec)
+        const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录，无法定位记忆文件。' }
         return withFileLock(file, () => {
           const state = readState(file)
@@ -638,6 +787,8 @@ export function apply(ctx, config) {
           evidence: { type: 'string', description: '完成证据（done=true 时必填）：写"做了什么 → 看到什么"' },
           lock: { type: 'boolean', description: 'true=锁定（用户锚点）；false 会被拒绝，解锁请用户手改文件' },
           archive: { type: 'boolean', description: '归档（true=不再注入但可恢复；false=恢复）。归档前会要求已有完成证据' },
+          scope: { type: 'string', enum: ['session', 'project'], description: '记忆层：session（默认）或 project' },
+          verify: { type: 'object', description: '真实验收命令（需配置 allowVerify=true）：{command, args}。done=true 时执行，exit 0 才算完成，输出自动作为证据。', properties: { command: { type: 'string', description: '白名单里的裸命令名，如 npm/node/git' }, args: { type: 'array', items: { type: 'string' }, description: '命令参数（无 shell）' } }, required: ['command'], additionalProperties: false },
         },
         required: ['id'],
         additionalProperties: false,
@@ -646,8 +797,16 @@ export function apply(ctx, config) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const id = typeof input.id === 'string' ? input.id.trim().toLowerCase() : ''
         if (id === '') return { ok: false, message: 'id 不能为空。' }
-        const { cwd, file } = toolContext(exec)
+        const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
+        // 真实验收命令（可选）：在锁外执行，避免长时间命令占用文件锁。
+        let verifiedEvidence = ''
+        if (input.verify !== undefined) {
+          if (input.done !== true) return { ok: false, message: 'verify 需配合 done=true：先跑命令，exit 0 才标完成。' }
+          const vr = await runVerify(input.verify, cwd)
+          if (!vr.ok) return { ok: false, message: vr.message }
+          verifiedEvidence = vr.evidence
+        }
         return withFileLock(file, () => {
           const state = cloneState(readState(file))
           const entry = state.entries.find((item) => item.id === id)
@@ -680,7 +839,7 @@ export function apply(ctx, config) {
               return { ok: false, message: '解锁请用户手动编辑文件移除 lock 标记；工具不允许模型自行解锁。' }
             }
           }
-          const evidence = typeof input.evidence === 'string' ? input.evidence.trim() : ''
+          const evidence = verifiedEvidence !== '' ? verifiedEvidence : (typeof input.evidence === 'string' ? input.evidence.trim() : '')
           if (evidence.length > MAX_EVIDENCE) {
             return { ok: false, message: `evidence 太长，请压缩到 ${MAX_EVIDENCE} 字以内。` }
           }
@@ -728,6 +887,7 @@ export function apply(ctx, config) {
         type: 'object',
         properties: {
           id: { type: 'string', description: '条目 id' },
+          scope: { type: 'string', enum: ['session', 'project'], description: '记忆层：session（默认）或 project' },
         },
         required: ['id'],
         additionalProperties: false,
@@ -736,7 +896,7 @@ export function apply(ctx, config) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const id = typeof input.id === 'string' ? input.id.trim().toLowerCase() : ''
         if (id === '') return { ok: false, message: 'id 不能为空。' }
-        const { cwd, file } = toolContext(exec)
+        const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
         return withFileLock(file, () => {
           const state = readState(file)
@@ -752,9 +912,10 @@ export function apply(ctx, config) {
       name: 'agentmd_read',
       description:
         '读取当前会话 agent.md 的全部条目（注入内容可能被截断或降权折叠，需要看全文、理由、锁定与引用记录时用它）。',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-      async execute(_args, exec) {
-        const { cwd, file } = toolContext(exec)
+      parameters: { type: 'object', properties: { scope: { type: 'string', enum: ['session', 'project'], description: '记忆层：session（默认）或 project（跨会话项目共识）' } }, additionalProperties: false },
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
         if (!existsSync(file)) {
           return { ok: true, message: `还没有 ${file}。需要时用 agentmd_write 创建。` }
@@ -771,6 +932,7 @@ export function apply(ctx, config) {
         type: 'object',
         properties: {
           ids: { type: 'array', items: { type: 'string' }, description: '本轮用到的条目 id 列表' },
+          scope: { type: 'string', enum: ['session', 'project'], description: '记忆层：session（默认）或 project' },
         },
         required: ['ids'],
         additionalProperties: false,
@@ -781,7 +943,7 @@ export function apply(ctx, config) {
           ? input.ids.map((x) => (typeof x === 'string' ? x.trim().toLowerCase() : '')).filter((x) => x !== '')
           : []
         if (ids.length === 0) return { ok: false, message: 'ids 不能为空，传本轮用到的条目 id。' }
-        const { cwd, file } = toolContext(exec)
+        const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
         return withFileLock(file, () => {
           const state = readState(file)
@@ -830,7 +992,13 @@ export function apply(ctx, config) {
     try {
       // 子会话共享父文件：只有父会话的装配推进轮次钟，避免父+子重复计数加速降档。
       if (!isSubagent(agent)) bumpTurn(file)
-      return renderInjection(readState(file), file, maxChars, currentTurn(file), decayTurns, w3Limit, lockLimit)
+      const state = readState(file)
+      const ctxText = recentContext(agent)
+      implicitTouch(state, file, ctxText)
+      const projectBlock = renderProject(readState(projectFile(cwd)))
+      const budget = maxChars > 0 ? Math.max(120, maxChars - projectBlock.length) : 0
+      const sessionText = renderInjection(state, file, budget, currentTurn(file), decayTurns, w3Limit, lockLimit, ctxText)
+      return projectBlock === '' ? sessionText : projectBlock + '\n' + sessionText
     } catch (err) {
       log('warn', 'dsh-agent-md: 渲染 agent.md 失败', err)
       return ''

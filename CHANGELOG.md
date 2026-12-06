@@ -2,6 +2,25 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.7.0] - 2026-12-06
+
+### Added
+
+- **双层记忆（project.md）**：新增项目共识层 `<工作目录>/.agentmd/project.md`，同一工作目录所有会话共享，只记事实/约束/决定；五个工具加 `scope` 参数（session/project），注入时项目共识排在最前。新开会话也能继承项目级约束。
+- **真实验收命令（verify）**：`agentmd_update` 支持 `verify={command,args}`，`done=true` 时真实执行命令，exit 0 才算完成，真实输出自动作为证据。**默认关闭**（`allowVerify=true` 启用）；裸命令名白名单（`verifyAllowlist`，默认 npm/node/git/wc）+ `execFile` 无 shell + 超时（`verifyTimeoutMs`，默认 30000），拒绝路径/空格/shell 语法。
+- **相关性（🎯）**：计算条目与最近对话的字符二元组重叠，≥0.35 标 🎯 并在同权重时排前（权重仍优先）。
+- **隐式引用**：最近历史出现 `[id]` 就自动刷新该条目 lastUsed（只改内存缓存，随下次工具落盘），减少对显式 `agentmd_touch` 的依赖。历史读取防御式（同步 snapshotEvents），取不到静默降级。
+- `UNDER_THE_HOOD.md`：底层逻辑讲解（面向不熟悉 JS 的读者）。
+
+### Changed
+
+- 注入渲染加入项目共识块与相关性标记；`sectionFor` 读取历史并做隐式续温。
+- 配置新增 `allowVerify`、`verifyAllowlist`、`verifyTimeoutMs`。
+
+### Tests
+
+- 冒烟测试 83 → 102 项：新增双层共享/项目层拒任务/scope 读删、验收命令开关/非零退出/白名单/shell 语法拒绝、相关性 🎯/隐式引用续温用例。
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

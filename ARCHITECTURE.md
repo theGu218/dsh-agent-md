@@ -1,8 +1,8 @@
-# dsh-agent-md · 项目结构大纲（v0.6.0）
+# dsh-agent-md · 项目结构大纲（v0.7.0）
 
 > 一句话：给 DeepSeek Harness（DSH）用的**会话级记忆插件**。每个会话一份 md 文件，每次模型请求自动注入；用工具层门槛约束"记什么、算不算完成、权重怎么定"。
 >
-> 本文件描述项目**现有组成**。行号对应 `index.js`（共 894 行），便于按图索骥。
+> 本文件描述项目**现有组成**。行号对应 `index.js`（共 1062 行），便于按图索骥。
 
 ---
 
@@ -10,12 +10,13 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `index.js` | 全部 Host 侧逻辑，单文件 894 行 |
+| `index.js` | 全部 Host 侧逻辑，单文件 1062 行 |
 | `cordis.patch.yml` | 向 DSH profile 插入插件行 `id: agent-md` |
 | `locale/zh.json`、`locale/en.json` | 插件管理面板的标题与描述 |
 | `icon.svg` | 插件图标 |
-| `tools/smoke.mjs` | 83 项冒烟测试，用假 ctx 跑，无需运行 DSH |
+| `tools/smoke.mjs` | 102 项冒烟测试，用假 ctx 跑，无需运行 DSH |
 | `PROBE.md` | DSH Host 接口探测记录（section 语义、装配步口径、历史可访问性） |
+| `UNDER_THE_HOOD.md` | 底层逻辑讲解（面向不熟悉 JS 的读者） |
 | `package.json` | 元数据、脚本、exports、`dsh.bundle.patch` |
 | `README.md` / `CHANGELOG.md` / `LICENSE` / `.gitignore` | 文档与配置 |
 
@@ -23,42 +24,46 @@
 
 ## 2. index.js 模块地图
 
-### A. 常量与规则（30–86）
-- `name` 导出（30）
-- 默认值与上限：`DEFAULT_DIR`、`DEFAULT_MAX_CHARS`、`MAX_TEXT/ACCEPTANCE/EVIDENCE/REASON`（32–38）
-- 权重反馈参数：`DEFAULT_DECAY_TURNS=12`（40）、`DEFAULT_W3_LIMIT=5`（42）、`DEFAULT_LOCK_LIMIT=10`（44）
-- 文件标记与正则：`MANAGED_MARK`（45）、`TURN_RE`（46）、`META_RE`（47，含 lock/u/t 捕获）、段落正则（48–49）
-- `emptyState()`（51，含 turn:0）、`cloneState`（54，深拷 continuation/turn）
-- `RULES_TEXT`（60–86）：固定系统提示词（三问、权重必填+理由、用户锁、引用上报、降档/稀缺标记、验收/证据纪律、归档规则）
+### A. 常量与规则（32–93）
+- `execFileAsync`（32，promisify(execFile)）、`name` 导出（34）
+- 默认值与上限：`DEFAULT_DIR`、`DEFAULT_MAX_CHARS`、`MAX_TEXT/ACCEPTANCE/EVIDENCE/REASON`
+- 权重反馈参数：`DEFAULT_DECAY_TURNS=12`（44）、`DEFAULT_W3_LIMIT=5`、`DEFAULT_LOCK_LIMIT=10`
+- 验收命令参数：`DEFAULT_VERIFY_ALLOWLIST`（50）、`DEFAULT_VERIFY_TIMEOUT=30000`（51）
+- 标记与正则：`MANAGED_MARK`（52）、`TURN_RE`、`META_RE`（含 lock/u/t）、段落正则
+- `emptyState()`（含 turn:0）、`cloneState`（深拷 continuation/turn）
+- `RULES_TEXT`（67–93）：固定系统提示词
 
-### B. 文件格式（88–238）
-- `clampWeight`（88）：权重钳制 1–3
-- `effectiveWeight`（99）：**有效权重 = 声明权重 − 闲置降档**；锁定/已完成/fact/未跟踪引用者豁免；w3 任务保底 2
-- `checkEvidence`（112）+ `SELF_CLAIM_RE`（111）：证据格式校验，拒纯自述
-- `parse`（126）：md → `{entries, freeText, turn}`，识别 理由/验收/证据/续行 缩进行、lock/u/t 元数据、turn 标记
-- `serialize`（202）：state → md（turn 标记 + 四段 + 理由行 + 续行 + 扩展元数据）
+### B. 文件格式（95–245）
+- `clampWeight`（95）：权重钳制 1–3
+- `effectiveWeight`（106）：声明 − 闲置降档；锁定/已完成/fact/未跟踪豁免；w3 保底 2
+- `checkEvidence`（119）+ `SELF_CLAIM_RE`：证据格式校验
+- `parse`（133）：md → `{entries, freeText, turn}`；理由/验收/证据/续行、lock/u/t、turn 标记
+- `serialize`（209）：state → md（turn 标记 + 四段 + 理由行 + 续行 + 元数据）
 
-### C. 注入渲染（240–364）
-- `clip`（240）：截断
-- `renderInjection`（244）：动态摘要，按**有效权重**排序/详略；标记 🔒/↓/⚠；w3/锁稀缺提示；**智能截断** build(level 0–3)
-- `renderFull`（327）：`agentmd_read` 全文，显示理由、锁定、引用记录、声明→有效档位、续行
+### C. 注入渲染（247–431）
+- `clip`（247）
+- `eventText`（252）：防御式提取历史事件纯文本
+- `bigrams`（274）/ `relevanceScore`（282）：字符二元组相关度
+- `renderInjection`（291）：按有效权重排序/详略；🔒/↓/⚠/🎯；w3/锁稀缺；智能截断 build(0–3)；相关性 ctxText
+- `renderFull`（381）：`agentmd_read` 全文
+- `renderProject`（419）：项目共识块（只列事实，不降档）
 
-### D. 插件主体 `apply(ctx, config)`（366–804）
-- 配置解析：`positive()` 助手；`maxChars` / `decayTurns` / `w3Limit` / `lockLimit`（368–373）
-- 四个 Map：`cache`（375）、`installed`（376）、`turns`（378，**轮次钟**）、`writeLocks`（381，**写互斥**）
-- `withFileLock`（382）：按文件把读-改-写排队，防并发丢更新
-- `currentTurn`（389）、`bumpTurn`（392）：仅父会话装配 +1，按文件计
-- `log`（396）
-- **路径与读写**：`fileNameFor`（411）、`memoryDir`（417）、`memoryFile`（423）、`sessionKey`（427，子会话随父）、`isSubagent`（447）、`readState`（461，mtime+size 缓存 + 首读恢复 turn 基线）、`saveState`（486，原子写 + 盖 turn 章）、`newId`（499）
-- **会话定位**：`cwdOf`（509）、`toolContext`（530）
-- **工具定义**：`TOOL_OUTPUT`（537）+ `DEFINITIONS`（552–804）：write（554）/ update（626）/ forget（724）/ read（752）/ touch（767）；四个写工具包 `withFileLock`
-- **注册**：`ctx.inject(['tools'])`（806）
+### D. 插件主体 `apply(ctx, config)`（433–966）
+- 配置解析：`positive()`；maxChars/decayTurns/w3Limit/lockLimit；allowVerify/verifyAllowlist/verifyTimeout（442–447）
+- 四个 Map：`cache`（449）、`installed`、`turns`（452）、`writeLocks`（455）
+- `withFileLock`（456）：按文件读-改-写排队
+- `currentTurn`（463）、`bumpTurn`
+- `runVerify`（471）：真实验收命令（白名单 + execFile 无 shell + 超时）
+- 路径与读写：fileNameFor、memoryDir、memoryFile、`projectFile`（537）、`sessionKey`（541）、`isSubagent`（561）、`recentContext`（576）、`implicitTouch`（596）、`readState`（605，缓存 + turn 基线）、`saveState`（630，原子写 + 盖 turn）、newId
+- 会话定位：`cwdOf`（653）、`toolContext`（674，含 scope）
+- 工具定义：TOOL_OUTPUT + `DEFINITIONS`（697–966）：write（699）/ update（775）/ forget（883）/ read（912）/ touch（928）；均带 scope；四个写工具包 withFileLock；update 支持 verify
+- 注册：`ctx.inject(['tools'])`（968）
 
-### E. 提示注入与生命周期（826–894）
-- `sectionFor`（826）：仅父会话 bumpTurn + 渲染注入（传 lockLimit）
-- `disarm`（840）、`install`（845，两 section：order 160 规则 / 161 动态记忆）、`uninstall`（866）
-- 事件：`agent/created`（873）、`agent/disposed`（876）
-- 补装与 teardown：`ctx.inject(['systemPrompt'])`（882）
+### E. 提示注入与生命周期（988–1062）
+- `sectionFor`（988）：父装配 bumpTurn + readState + recentContext + implicitTouch + 项目共识 + renderInjection（含 ctxText）
+- disarm、`install`（1013）、`uninstall`（1034）
+- 事件：`agent/created`（1041）、`agent/disposed`（1044）
+- 补装与 teardown：`ctx.inject(['systemPrompt'])`（1050）
 
 ---
 
@@ -123,13 +128,16 @@
 - `decayTurns`（默认 12，闲置降档周期）
 - `w3Limit`（默认 5，w3 稀缺提示阈值）
 - `lockLimit`（默认 10，锁稀缺提示阈值）
+- `allowVerify`（默认 false，真实验收命令开关）
+- `verifyAllowlist`（默认 npm/node/git/wc，命令白名单）
+- `verifyTimeoutMs`（默认 30000，命令超时）
 
 ---
 
 ## 6. 测试与打包
 
 - `npm run check` = `node --check index.js`
-- `npm test` = `node tools/smoke.mjs`（83 项断言，假 ctx）
+- `npm test` = `node tools/smoke.mjs`（102 项断言，假 ctx）
 - `package.json`：`exports`、`files`、`dsh.bundle.patch → cordis.patch.yml`
 
 ---
@@ -145,3 +153,6 @@
 - **写互斥**：按文件 `withFileLock` 排队，并发工具调用不丢更新
 - **智能截断**：超限按有效档位逐级折叠，高权重最后被牺牲
 - **轮次持久化 + 父子去重**：turn 标记跨重启恢复基线；仅父会话装配推进轮次
+- **双层记忆**：会话层隔离 + 项目共识层（project.md）跨会话共享，scope 参数选层
+- **真实验收（可选）**：allowVerify 开启后白名单命令 execFile 无 shell 执行，exit 0 才完成
+- **相关性 + 隐式引用**：二元组重叠标 🎯；历史 [id] 自动续温（防御式读历史，取不到静默降级）
