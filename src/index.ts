@@ -26,8 +26,6 @@ import {
 } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 
 import { parse, serialize, emptyState, cloneState, clampWeight, checkEvidence, singleLineProblem, eventText, clip } from './format.js'
 import { renderInjection, renderFull, renderProject } from './render.js'
@@ -35,19 +33,9 @@ import { RULES_TEXT } from './rules.js'
 import { boundMap } from './util.js'
 import { createClock } from './clock.js'
 import { createStore } from './store.js'
+import { createVerify, DEFAULT_VERIFY_ALLOWLIST, DEFAULT_VERIFY_TIMEOUT } from './verify.js'
 
-const execFileAsync = promisify(execFile)
 
-/** Windows 的 npm 是 .cmd shim，execFile 无 shell 无法启动（ENOENT/EINVAL）。
- * 解析 npm-cli.js 用当前 Node 可执行文件直接跑，保持无 shell；其余命令（.exe）原样启动。 */
-function resolveVerifySpawn(command, args) {
-  if (command === 'npm') {
-    const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-    if (existsSync(npmCli)) return { file: process.execPath, args: [npmCli, ...args] }
-    if (process.platform === 'win32') return null
-  }
-  return { file: command, args }
-}
 
 export const name = 'dsh-agent-md'
 
@@ -63,10 +51,6 @@ const DEFAULT_DECAY_TURNS = 12
 const DEFAULT_W3_LIMIT = 5
 /** 锁定条目超过此数就在注入里提示重评（锁应留给用户锚点）。 */
 const DEFAULT_LOCK_LIMIT = 10
-/** 真实验收命令默认白名单（仅裸命令名，无 shell）。需 allowVerify=true 才启用。 */
-const DEFAULT_VERIFY_ALLOWLIST = ['npm', 'node', 'git', 'wc']
-const DEFAULT_VERIFY_TIMEOUT = 30000
-/** 缓存/轮次 Map 的安全阀上限（防长生命周期宿主无界增长，P3-1）。 */
 export function apply(ctx, config) {
   const cfg = config !== null && typeof config === 'object' ? config : {}
   const positive = (value, fallback) =>
@@ -86,45 +70,8 @@ export function apply(ctx, config) {
   const installed = new Map()
   const clock = createClock()
   const store = createStore({ clock, memoryDirRaw: cfg.memoryDir, log })
+  const verify = createVerify({ allowVerify, verifyAllowlist, verifyTimeout, maxEvidence: MAX_EVIDENCE })
 
-  /** 真实验收命令：仅 allowVerify 开启时执行；裸命令名 + 白名单 + execFile（无 shell）+ 超时。 */
-  async function runVerify(verify, cwd) {
-    if (!allowVerify) {
-      return { ok: false, message: '真实验收命令未启用（配置 allowVerify=true 才可用）。当前请用可核对的 evidence 文本标完成。' }
-    }
-    const v = verify !== null && typeof verify === 'object' ? verify : {}
-    const command = typeof v.command === 'string' ? v.command.trim() : ''
-    if (command === '' || /[\s/\\]/.test(command)) {
-      return { ok: false, message: 'verify.command 必须是白名单里的裸命令名（如 npm/node/git），不能带路径、空格或 shell 语法。' }
-    }
-    if (!verifyAllowlist.includes(command)) {
-      return { ok: false, message: `命令 ${command} 不在允许列表（${verifyAllowlist.join(', ')}）。可在配置 verifyAllowlist 增补。` }
-    }
-    const args = Array.isArray(v.args) ? v.args.map((x) => String(x)) : []
-    if (args.length > 32 || args.some((x) => x.length > 500)) {
-      return { ok: false, message: 'verify.args 过长或过多。' }
-    }
-    const spawn = resolveVerifySpawn(command, args)
-    if (spawn === null) {
-      return { ok: false, message: '此平台无法以无 shell 方式启动 ' + command + '（Windows 的 npm 是 .cmd 且未找到 npm-cli.js）。请改用 node 直接跑脚本。' }
-    }
-    try {
-      const { stdout } = await execFileAsync(spawn.file, spawn.args, {
-        cwd,
-        timeout: verifyTimeout,
-        windowsHide: true,
-        shell: false,
-        maxBuffer: 1024 * 1024,
-      })
-      const out = (stdout || '').replace(/\s+/g, ' ').trim()
-      const evidence = clip('验证命令 ' + command + (args.length > 0 ? ' ' + args.join(' ') : '') + ' → exit 0' + (out !== '' ? ' | ' + out : ''), MAX_EVIDENCE)
-      return { ok: true, evidence }
-    } catch (err) {
-      const code = err && err.code !== undefined ? err.code : '?'
-      const detail = ((err && (err.stderr || err.stdout)) || (err && err.message) || String(err)).toString().replace(/\s+/g, ' ').trim()
-      return { ok: false, message: `验收命令失败（exit ${code}）：${clip(detail, 300)}。完成被拒绝，请修复后重试。` }
-    }
-  }
 
   function log(level, text, err?) {
     try {
@@ -401,7 +348,7 @@ export function apply(ctx, config) {
         if (input.verify !== undefined) {
           if (input.done !== true) return { ok: false, message: 'verify 需配合 done=true：先跑命令，exit 0 才标完成。' }
           fingerprint = preEntry.text + '\u0000' + preEntry.acceptance
-          const vr = await runVerify(input.verify, cwd)
+          const vr = await verify.runVerify(input.verify, cwd)
           if (!vr.ok) return { ok: false, message: vr.message }
           verifiedEvidence = vr.evidence
         }
