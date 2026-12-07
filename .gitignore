@@ -5,3 +5,7 @@ node_modules/
 Thumbs.db
 agent.md
 .agentmd/
+
+# 内部工作笔记（本地保留，不推送）
+PROBE.md
+CODE_REVIEW.md
