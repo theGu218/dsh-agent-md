@@ -16,28 +16,13 @@
  * 不依赖任何 `@deepseek-ai/*` 包：profile 里装的插件解析不到它们，一切走 `ctx`。
  */
 
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
-import { createHash, randomBytes } from 'node:crypto'
-
-import { parse, serialize, emptyState, cloneState, clampWeight, checkEvidence, singleLineProblem, eventText, clip } from './format.js'
-import { renderInjection, renderFull, renderProject } from './render.js'
+import { renderInjection, renderProject } from './render.js'
 import { RULES_TEXT } from './rules.js'
-import { boundMap } from './util.js'
 import { createClock } from './clock.js'
 import { createStore } from './store.js'
 import { createVerify, DEFAULT_VERIFY_ALLOWLIST, DEFAULT_VERIFY_TIMEOUT } from './verify.js'
 import { createHost } from './host.js'
 import { createTools } from './tools.js'
-
-
 
 export const name = 'dsh-agent-md'
 
