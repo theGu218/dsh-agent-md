@@ -34,6 +34,7 @@ import { renderInjection, renderFull, renderProject } from './render.js'
 import { RULES_TEXT } from './rules.js'
 import { boundMap } from './util.js'
 import { createClock } from './clock.js'
+import { createStore } from './store.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -50,7 +51,6 @@ function resolveVerifySpawn(command, args) {
 
 export const name = 'dsh-agent-md'
 
-const DEFAULT_DIR = '.agentmd'
 /** 0 = 注入不设上限（按会话各一份文件后，内容由用户/模型自己控制）。 */
 const DEFAULT_MAX_CHARS = 0
 const MAX_TEXT = 2000
@@ -67,7 +67,6 @@ const DEFAULT_LOCK_LIMIT = 10
 const DEFAULT_VERIFY_ALLOWLIST = ['npm', 'node', 'git', 'wc']
 const DEFAULT_VERIFY_TIMEOUT = 30000
 /** 缓存/轮次 Map 的安全阀上限（防长生命周期宿主无界增长，P3-1）。 */
-const MAX_CACHE_FILES = 256
 export function apply(ctx, config) {
   const cfg = config !== null && typeof config === 'object' ? config : {}
   const positive = (value, fallback) =>
@@ -84,21 +83,9 @@ export function apply(ctx, config) {
       : DEFAULT_VERIFY_ALLOWLIST
   const verifyTimeout = positive(cfg.verifyTimeoutMs, DEFAULT_VERIFY_TIMEOUT)
 
-  const cache = new Map()
   const installed = new Map()
   const clock = createClock()
-
-  /** 按文件写互斥：工具调用可能并发交错，读-改-写必须排队，避免丢更新。 */
-  const writeLocks = new Map()
-  function withFileLock(file, fn) {
-    const prev = writeLocks.get(file) || Promise.resolve()
-    const run = prev.then(fn, fn)
-    const tail = run.then(() => {}, () => {})
-    writeLocks.set(file, tail)
-    // 锁链结束后若仍是当前尾则删除键，避免 Promise 链无界保留（P3-1）。
-    tail.then(() => { if (writeLocks.get(file) === tail) writeLocks.delete(file) })
-    return run
-  }
+  const store = createStore({ clock, memoryDirRaw: cfg.memoryDir, log })
 
   /** 真实验收命令：仅 allowVerify 开启时执行；裸命令名 + 白名单 + execFile（无 shell）+ 超时。 */
   async function runVerify(verify, cwd) {
@@ -153,39 +140,6 @@ export function apply(ctx, config) {
   //
   // 一个会话一份记忆文件：<工作目录>/.agentmd/<会话id>.md
   // 子会话（subagent）跟随父会话，避免同一个任务被拆成两份记忆。
-
-  function fileNameFor(sessionId) {
-    const raw = String(sessionId === undefined || sessionId === null ? '' : sessionId)
-    const safe = raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
-    let base = safe === '' ? 'session' : safe
-    // 原始 id 含被清洗/截断的字符时附加短哈希，避免不同 id 碰撞到同一文件（R1）。
-    if (raw !== safe) base += '-' + createHash('sha1').update(raw).digest('hex').slice(0, 8)
-    // 保留名 project 留给项目共识层，避免会话文件与 project.md 相撞（R1）。
-    if (base === 'project') base = 'session-project'
-    return base + '.md'
-  }
-
-  function memoryDir(cwd) {
-    const raw = typeof cfg.memoryDir === 'string' && cfg.memoryDir.trim() !== '' ? cfg.memoryDir.trim() : DEFAULT_DIR
-    const root = resolve(cwd)
-    if (isAbsolute(raw)) return join(root, DEFAULT_DIR)
-    const target = resolve(root, raw)
-    // memoryDir 必须留在工作目录内；../ 逃逸回退默认目录（4.2）。
-    if (target !== root && !target.startsWith(root + sep)) {
-      log('warn', 'dsh-agent-md: memoryDir 越出工作目录，已回退 .agentmd：' + raw)
-      return join(root, DEFAULT_DIR)
-    }
-    return target
-  }
-
-  function memoryFile(cwd, sessionId) {
-    return join(memoryDir(cwd), fileNameFor(sessionId))
-  }
-
-  /** 项目共识层：同一工作目录下所有会话共享，只记事实/约束/决定（跨会话持久）。 */
-  function projectFile(cwd) {
-    return join(memoryDir(cwd), 'project.md')
-  }
 
   function sessionKey(agent) {
     try {
@@ -277,72 +231,6 @@ export function apply(ctx, config) {
     }
   }
 
-  /** I/O 异常限频告警（每文件 30s 一次），避免静默把故障当成空记忆。 */
-  const ioWarned = new Map()
-  function ioWarn(file, err) {
-    const now = Date.now()
-    if (now - (ioWarned.get(file) || 0) < 30000) return
-    ioWarned.set(file, now)
-    log('warn', 'dsh-agent-md: 记忆文件 I/O 异常（' + (err && err.code ? err.code : '未知') + '）：' + file)
-  }
-
-  function readState(file) {
-    let stat
-    try {
-      stat = statSync(file)
-    } catch (err) {
-      if (err && err.code === 'ENOENT') {
-        cache.delete(file)
-        return emptyState()
-      }
-      ioWarn(file, err)
-      throw new Error('读取记忆文件失败（' + (err && err.code) + '），为避免覆盖旧内容已中止：' + file)
-    }
-    const hit = cache.get(file)
-    if (hit !== undefined && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
-      // 缓存命中也恢复轮次基线 + 刷新 LRU 位置（修 R3：turns 被淘汰后不再把 turn 写回 0）。
-      clock.ensureBaseline(file, hit.state.turn)
-      cache.delete(file)
-      cache.set(file, hit)
-      return hit.state
-    }
-    let text = ''
-    try {
-      text = readFileSync(file, 'utf8')
-    } catch (err) {
-      if (err && err.code === 'ENOENT') return emptyState()
-      ioWarn(file, err)
-      throw new Error('读取记忆文件失败（' + (err && err.code) + '），为避免覆盖旧内容已中止：' + file)
-    }
-    const state = parse(text)
-    // 轮次钟懒持久化：首次读到该文件时，用文件里的 turn 标记恢复基线（跨重启续计）。
-    clock.ensureBaseline(file, state.turn)
-    cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, state })
-    boundMap(cache, MAX_CACHE_FILES)
-    return state
-  }
-
-  function saveState(file, state) {
-    state.turn = Math.max(state.turn || 0, clock.currentTurn(file))
-    const text = serialize(state)
-    try {
-      mkdirSync(dirname(file), { recursive: true })
-      const tmp = file + '.' + randomBytes(4).toString('hex') + '.tmp'
-      writeFileSync(tmp, text, 'utf8')
-      renameSync(tmp, file)
-    } finally {
-      cache.delete(file)
-    }
-  }
-
-  function newId(entries) {
-    for (let attempt = 0; attempt < 50; attempt++) {
-      const id = randomBytes(2).toString('hex')
-      if (!entries.some((entry) => entry.id === id)) return id
-    }
-    return randomBytes(3).toString('hex')
-  }
-
   // ---- 会话目录 -----------------------------------------------------------
 
   function cwdOf(agent) {
@@ -370,7 +258,7 @@ export function apply(ctx, config) {
     const agent = exec === undefined || exec === null ? undefined : exec.agent
     const cwd = agent === undefined ? '' : cwdOf(agent)
     if (cwd === '') return { cwd: '', file: '' }
-    const file = scope === 'project' ? projectFile(cwd) : memoryFile(cwd, sessionKey(agent))
+    const file = scope === 'project' ? store.projectFile(cwd) : store.memoryFile(cwd, sessionKey(agent))
     return { cwd, file }
   }
 
@@ -443,9 +331,9 @@ export function apply(ctx, config) {
         }
         const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录，无法定位记忆文件。' }
-        return withFileLock(file, () => {
-          const state = readState(file)
-          const id = newId(state.entries)
+        return store.withFileLock(file, () => {
+          const state = store.readState(file)
+          const id = store.newId(state.entries)
           const lock = input.lock === true
           state.entries.push({
             id,
@@ -462,7 +350,7 @@ export function apply(ctx, config) {
             lastUsed: Math.max(1, clock.currentTurn(file)),
             continuation: [],
           })
-          saveState(file, state)
+          store.saveState(file, state)
           return {
             ok: true,
             message: `已写入${kind === 'task' ? '任务（含验收标准）' : '事实'} [${id}]（权重 ${weight}${lock ? '，已锁定' : ''}${weight === 3 ? '，附理由' : ''}）→ ${file}`,
@@ -503,7 +391,7 @@ export function apply(ctx, config) {
         const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
         // 执行命令前先确认条目存在，避免无效调用触发命令副作用（P2-2）。
-        const preEntry = readState(file).entries.find((item) => item.id === id)
+        const preEntry = store.readState(file).entries.find((item) => item.id === id)
         if (preEntry === undefined) {
           return { ok: false, message: `没有 id 为 ${id} 的条目。用 agentmd_read 查看现有 id。` }
         }
@@ -517,8 +405,8 @@ export function apply(ctx, config) {
           if (!vr.ok) return { ok: false, message: vr.message }
           verifiedEvidence = vr.evidence
         }
-        return withFileLock(file, () => {
-          const state = cloneState(readState(file))
+        return store.withFileLock(file, () => {
+          const state = cloneState(store.readState(file))
           const entry = state.entries.find((item) => item.id === id)
           if (entry === undefined) {
             return { ok: false, message: `没有 id 为 ${id} 的条目。用 agentmd_read 查看现有 id。` }
@@ -589,7 +477,7 @@ export function apply(ctx, config) {
           if (entry.weight === 3 && entry.reason.trim().length < 4) {
             return { ok: false, message: 'w3 条目必须附 reason（一行理由，≥4 字）：为什么影响正确性、为什么不可重查。请在本次 update 提供 reason，或降为 w2。' }
           }
-          saveState(file, state)
+          store.saveState(file, state)
           return {
             ok: true,
             message: `已更新 [${id}]：权重 ${entry.weight}${entry.lock ? '，🔒锁定' : ''}${entry.done ? '，已完成（附证据）' : ''}${entry.archived ? '，已归档（不注入，可恢复）' : ''}`,
@@ -616,12 +504,12 @@ export function apply(ctx, config) {
         if (id === '') return { ok: false, message: 'id 不能为空。' }
         const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
-        return withFileLock(file, () => {
-          const state = readState(file)
+        return store.withFileLock(file, () => {
+          const state = store.readState(file)
           const index = state.entries.findIndex((item) => item.id === id)
           if (index < 0) return { ok: false, message: `没有 id 为 ${id} 的条目。` }
           const [removed] = state.entries.splice(index, 1)
-          saveState(file, state)
+          store.saveState(file, state)
           return { ok: true, message: `已删除 [${removed.id}]：${clip(removed.text, 60)}` }
         })
       },
@@ -638,7 +526,7 @@ export function apply(ctx, config) {
         if (!existsSync(file)) {
           return { ok: true, message: `还没有 ${file}。需要时用 agentmd_write 创建。` }
         }
-        const state = readState(file)
+        const state = store.readState(file)
         return { ok: true, message: renderFull(state, file, clock.currentTurn(file), decayTurns) }
       },
     },
@@ -663,8 +551,8 @@ export function apply(ctx, config) {
         if (ids.length === 0) return { ok: false, message: 'ids 不能为空，传本轮用到的条目 id。' }
         const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
-        return withFileLock(file, () => {
-          const state = readState(file)
+        return store.withFileLock(file, () => {
+          const state = store.readState(file)
           const turn = Math.max(1, clock.currentTurn(file))
           const touched = []
           for (const id of ids) {
@@ -676,7 +564,7 @@ export function apply(ctx, config) {
             }
           }
           if (touched.length === 0) return { ok: false, message: '没有匹配的条目 id。用 agentmd_read 查看现有 id。' }
-          saveState(file, state)
+          store.saveState(file, state)
           return { ok: true, message: `已上报引用 [${touched.join(', ')}]（T${turn}），闲置降档回升。` }
         })
       },
@@ -706,15 +594,15 @@ export function apply(ctx, config) {
   function sectionFor(agent) {
     const cwd = cwdOf(agent)
     if (cwd === '') return ''
-    const file = memoryFile(cwd, sessionKey(agent))
+    const file = store.memoryFile(cwd, sessionKey(agent))
     try {
       // 先读文件恢复轮次基线，再推进——否则重启后首次装配会把持久化轮次重置为 1。
-      const state = readState(file)
+      const state = store.readState(file)
       // 子会话共享父文件：只有父会话的装配推进轮次钟，避免父+子重复计数加速降档。
       if (!isSubagent(agent)) clock.bump(file)
       const ctxText = recentContext(agent)
       implicitTouch(state, file, ctxText)
-      const projectBlock = renderProject(readState(projectFile(cwd)))
+      const projectBlock = renderProject(store.readState(store.projectFile(cwd)))
       const sepLen = projectBlock === '' ? 0 : 1
       const sessionBudget = maxChars > 0 ? Math.max(1, maxChars - projectBlock.length - sepLen) : 0
       const sessionText = renderInjection(state, file, sessionBudget, clock.currentTurn(file), decayTurns, w3Limit, lockLimit, ctxText)

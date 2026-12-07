@@ -1,0 +1,130 @@
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { parse, serialize, emptyState } from './format.js'
+import { boundMap } from './util.js'
+import type { Clock } from './clock.js'
+import type { MemoryState } from './types.js'
+
+const DEFAULT_DIR = '.agentmd'
+const MAX_CACHE_FILES = 256
+
+type LogFn = (level: string, text: string, err?: unknown) => void
+
+/** 存储层：缓存读、原子写、按文件写互斥、路径解析。轮次经 clock 单一所有者。 */
+export function createStore(opts: { clock: Clock, memoryDirRaw: unknown, log: LogFn }) {
+  const { clock, memoryDirRaw, log } = opts
+  const cache = new Map<string, { mtimeMs: number, size: number, state: MemoryState }>()
+  /** 按文件写互斥：工具调用可能并发交错，读-改-写必须排队，避免丢更新。 */
+  const writeLocks = new Map()
+  function withFileLock(file, fn) {
+    const prev = writeLocks.get(file) || Promise.resolve()
+    const run = prev.then(fn, fn)
+    const tail = run.then(() => {}, () => {})
+    writeLocks.set(file, tail)
+    // 锁链结束后若仍是当前尾则删除键，避免 Promise 链无界保留（P3-1）。
+    tail.then(() => { if (writeLocks.get(file) === tail) writeLocks.delete(file) })
+    return run
+  }
+
+  function fileNameFor(sessionId) {
+    const raw = String(sessionId === undefined || sessionId === null ? '' : sessionId)
+    const safe = raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
+    let base = safe === '' ? 'session' : safe
+    // 原始 id 含被清洗/截断的字符时附加短哈希，避免不同 id 碰撞到同一文件（R1）。
+    if (raw !== safe) base += '-' + createHash('sha1').update(raw).digest('hex').slice(0, 8)
+    // 保留名 project 留给项目共识层，避免会话文件与 project.md 相撞（R1）。
+    if (base === 'project') base = 'session-project'
+    return base + '.md'
+  }
+
+  function memoryDir(cwd) {
+    const raw = typeof memoryDirRaw === 'string' && memoryDirRaw.trim() !== '' ? memoryDirRaw.trim() : DEFAULT_DIR
+    const root = resolve(cwd)
+    if (isAbsolute(raw)) return join(root, DEFAULT_DIR)
+    const target = resolve(root, raw)
+    // memoryDir 必须留在工作目录内；../ 逃逸回退默认目录（4.2）。
+    if (target !== root && !target.startsWith(root + sep)) {
+      log('warn', 'dsh-agent-md: memoryDir 越出工作目录，已回退 .agentmd：' + raw)
+      return join(root, DEFAULT_DIR)
+    }
+    return target
+  }
+
+  function memoryFile(cwd, sessionId) {
+    return join(memoryDir(cwd), fileNameFor(sessionId))
+  }
+
+  /** 项目共识层：同一工作目录下所有会话共享，只记事实/约束/决定（跨会话持久）。 */
+  function projectFile(cwd) {
+    return join(memoryDir(cwd), 'project.md')
+  }
+
+  /** I/O 异常限频告警（每文件 30s 一次），避免静默把故障当成空记忆。 */
+  const ioWarned = new Map()
+  function ioWarn(file, err) {
+    const now = Date.now()
+    if (now - (ioWarned.get(file) || 0) < 30000) return
+    ioWarned.set(file, now)
+    log('warn', 'dsh-agent-md: 记忆文件 I/O 异常（' + (err && err.code ? err.code : '未知') + '）：' + file)
+  }
+
+  function readState(file) {
+    let stat
+    try {
+      stat = statSync(file)
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        cache.delete(file)
+        return emptyState()
+      }
+      ioWarn(file, err)
+      throw new Error('读取记忆文件失败（' + (err && err.code) + '），为避免覆盖旧内容已中止：' + file)
+    }
+    const hit = cache.get(file)
+    if (hit !== undefined && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+      // 缓存命中也恢复轮次基线 + 刷新 LRU 位置（修 R3：turns 被淘汰后不再把 turn 写回 0）。
+      clock.ensureBaseline(file, hit.state.turn)
+      cache.delete(file)
+      cache.set(file, hit)
+      return hit.state
+    }
+    let text = ''
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return emptyState()
+      ioWarn(file, err)
+      throw new Error('读取记忆文件失败（' + (err && err.code) + '），为避免覆盖旧内容已中止：' + file)
+    }
+    const state = parse(text)
+    // 轮次钟懒持久化：首次读到该文件时，用文件里的 turn 标记恢复基线（跨重启续计）。
+    clock.ensureBaseline(file, state.turn)
+    cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, state })
+    boundMap(cache, MAX_CACHE_FILES)
+    return state
+  }
+
+  function saveState(file, state) {
+    state.turn = Math.max(state.turn || 0, clock.currentTurn(file))
+    const text = serialize(state)
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      const tmp = file + '.' + randomBytes(4).toString('hex') + '.tmp'
+      writeFileSync(tmp, text, 'utf8')
+      renameSync(tmp, file)
+    } finally {
+      cache.delete(file)
+    }
+  }
+
+  function newId(entries) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const id = randomBytes(2).toString('hex')
+      if (!entries.some((entry) => entry.id === id)) return id
+    }
+    return randomBytes(3).toString('hex')
+  }
+  return { withFileLock, readState, saveState, newId, fileNameFor, memoryDir, memoryFile, projectFile }
+}
+export type Store = ReturnType<typeof createStore>
