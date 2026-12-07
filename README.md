@@ -165,18 +165,30 @@ D:\my-project\.agentmd\session-12.md
 ## 开发
 
 ```bash
-npm run check   # 语法检查
-npm test        # 126 项冒烟测试，用假 ctx 跑，不需要运行 DSH
+npm run build   # TypeScript 编译（src → dist）
+npm run check   # 类型检查（tsc --noEmit）
+npm test        # 构建 + 126 项冒烟测试，假 ctx，不需运行 DSH
 ```
 
-目录：
+目录（v0.9.0 起 TypeScript 多模块）：
 
 ```
-index.js           插件全部逻辑（Host 半边，单文件）
-cordis.patch.yml   插入插件行
-locale/            插件管理面板里的标题与描述（中/英）
-icon.svg           插件图标
-tools/smoke.mjs    冒烟测试
+src/              源码（12 模块）
+  index.ts        apply 接线
+  format.ts       md 解析/序列化/校验
+  scoring.ts      权重/相关性（纯）
+  render.ts       注入渲染（纯）
+  clock.ts        轮次钟·单一所有者
+  store.ts        存储/缓存/原子写/互斥
+  verify.ts       验收命令
+  host.ts         宿主适配
+  tools.ts        五个工具
+  rules.ts        固定提示词
+  types.ts/util.ts 契约/工具
+dist/             编译产物（npm 发布、DSH 加载）
+cordis.patch.yml  插入插件行
+locale/           面板标题与描述（中/英）
+tools/smoke.mjs   冒烟测试
 ```
 
 ## 注意

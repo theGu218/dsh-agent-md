@@ -101,23 +101,20 @@ DSH 是插件化的 agent 框架。一个插件就是一个 JS 模块，导出�
 
 ## 5. 功能 → 代码位置对照
 
-| 功能 | 函数 | 行号 |
+| 功能 | 函数 | 模块 |
 | --- | --- | --- |
-| 解析文件 | `parse` | 133 |
-| 序列化文件 | `serialize` | 209 |
-| 有效权重/降档 | `effectiveWeight` | 106 |
-| 证据格式校验 | `checkEvidence` | 119 |
-| 注入渲染/智能截断/相关性 | `renderInjection` | 291 |
-| 项目共识渲染 | `renderProject` | 419 |
-| 写互斥 | `withFileLock` | 456 |
-| 真实验收命令 | `runVerify` | 471 |
-| 项目层路径 | `projectFile` | 537 |
-| 读历史 | `recentContext` | 576 |
-| 隐式引用 | `implicitTouch` | 596 |
-| 读状态(缓存+turn基线) | `readState` | 605 |
-| 原子写+盖turn | `saveState` | 630 |
-| 工具选层 | `toolContext` | 674 |
-| 注入入口 | `sectionFor` | 988 |
+| 解析/序列化文件 | `parse` / `serialize` | format |
+| 有效权重/降档 | `effectiveWeight` | scoring |
+| 相关性 | `bigrams` / `relevanceScore` | scoring |
+| 证据格式校验 | `checkEvidence` | format |
+| 注入渲染/智能截断 | `renderInjection` | render |
+| 项目共识渲染 | `renderProject` | render |
+| 轮次钟（单一所有者） | `createClock` | clock |
+| 写互斥/缓存读/原子写 | `createStore` | store |
+| 真实验收命令 | `createVerify` | verify |
+| 读历史/隐式引用/工具选层 | `createHost` | host |
+| 五个工具 | `createTools` | tools |
+| 注入入口/接线 | `sectionFor` / `apply` | index |
 
 ## 6. 已知边界（诚实说明）
 
@@ -125,4 +122,4 @@ DSH 是插件化的 agent 框架。一个插件就是一个 JS 模块，导出�
 - **相关性是二元组近似，不是语义理解**：它衡量字面重叠，不懂同义词。
 - **隐式引用依赖历史可读**：取不到历史时静默降级。
 - **轮次钟数装配步，不是用户轮**：调 `decayTurns` 时要理解这个口径。
-- **单文件**：全部逻辑在 `index.js`（约 1062 行），这是用户明确选择的取舍——先保持简单，需求大了再拆。
+- **架构**：v0.9.0 起为 TypeScript 多模块（`src/*.ts` → `dist/*.js`），五层单向依赖；早期单文件是起步取舍，需求长大后已拆分。

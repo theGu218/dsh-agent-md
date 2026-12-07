@@ -2,6 +2,23 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.0] - 2026-12-07
+
+### Changed
+
+- **TypeScript 多模块重构**（行为不变，126 测试全程绿）：单文件 index.js（1215 行）拆为 src/ 下 12 个模块，编译到 dist/。五层单向依赖：契约(types)/存储格式(format)/评分(scoring)/渲染(render)/宿主适配(host)，状态由 clock/store 管理，index.ts 仅接线（186 行）。
+  - clock.ts：轮次钟单一所有者（R3 根因结构性收口）。
+  - store.ts：缓存读/原子写/写互斥/路径/ENOENT 失败关闭。
+  - host.ts：收口 DSH 私有接口耦合，可观测降级。
+  - verify.ts / tools.ts / rules.ts / util.ts 各归其位。
+- 引入 TypeScript 构建（tsc，ES2022/NodeNext）；npm 出口改 dist/index.js，prepublishOnly 自动构建；零运行时依赖保持（typescript/@types/node 仅开发期）。
+- 文档（ARCHITECTURE/README/UNDER_THE_HOOD）同步模块化结构，结构图改用模块名（不再写易漂移的行号）。
+
+### Notes
+
+- 内部文档 PROBE.md/CODE_REVIEW.md 已移出仓库（本地保留）。
+- 后续：渐进开启 TS strict、补属性测试/CI、真实 DSH 宿主集成验证。
+
 ## [0.8.2] - 2026-12-07
 
 ### Fixed
