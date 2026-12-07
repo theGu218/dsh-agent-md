@@ -34,6 +34,7 @@ import { boundMap } from './util.js'
 import { createClock } from './clock.js'
 import { createStore } from './store.js'
 import { createVerify, DEFAULT_VERIFY_ALLOWLIST, DEFAULT_VERIFY_TIMEOUT } from './verify.js'
+import { createHost } from './host.js'
 
 
 
@@ -71,6 +72,7 @@ export function apply(ctx, config) {
   const clock = createClock()
   const store = createStore({ clock, memoryDirRaw: cfg.memoryDir, log })
   const verify = createVerify({ allowVerify, verifyAllowlist, verifyTimeout, maxEvidence: MAX_EVIDENCE })
+  const host = createHost({ ctx, store, clock, log })
 
 
   function log(level, text, err?) {
@@ -88,126 +90,6 @@ export function apply(ctx, config) {
   // 一个会话一份记忆文件：<工作目录>/.agentmd/<会话id>.md
   // 子会话（subagent）跟随父会话，避免同一个任务被拆成两份记忆。
 
-  function sessionKey(agent) {
-    try {
-      const sessions = ctx.get('sessions')
-      if (sessions !== undefined && typeof sessions.get === 'function') {
-        const session = sessions.get(agent.id)
-        const header = session === undefined || session === null ? undefined : session.header
-        if (header !== undefined && header !== null && typeof header.parentSession === 'string' && header.parentSession !== '') {
-          return header.parentSession
-        }
-        if (header !== undefined && header !== null && typeof header.id === 'string' && header.id !== '') {
-          return header.id
-        }
-      }
-    } catch {
-      /* 服务不可用时退回 agent.id */
-    }
-    return String(agent !== undefined && agent !== null && agent.id !== undefined ? agent.id : 'session')
-  }
-
-  /** 是否子代理：子代理共享父会话的记忆文件，但其装配不推进父文件的轮次钟。 */
-  function isSubagent(agent) {
-    try {
-      const sessions = ctx.get('sessions')
-      if (sessions !== undefined && typeof sessions.get === 'function') {
-        const session = sessions.get(agent.id)
-        const header = session === undefined || session === null ? undefined : session.header
-        return typeof header?.parentSession === 'string' && header.parentSession !== ''
-      }
-    } catch {
-      /* 服务不可用时按非子代理处理 */
-    }
-    return false
-  }
-
-  /** 一次性历史诊断（每 agent 一次）：可观测降级，不再静默吞失败（项7 教训）。 */
-  const historyDiag = new Set()
-  function diagHistory(agent, msg) {
-    const id = agent !== undefined && agent !== null && agent.id != null ? String(agent.id) : '?'
-    if (historyDiag.has(id)) return
-    historyDiag.add(id)
-    log('info', 'dsh-agent-md: ' + msg)
-  }
-
-  /** 读最近对话文本。Session 挂在 agent.session（DSH 真实结构）；sessions.get(id) 返回 controller
-   * record 未必是 Session，故优先 agent.session，再退回多种解包。取不到记一次日志（可观测降级）。 */
-  function recentContext(agent) {
-    try {
-      let session = agent !== undefined && agent !== null ? agent.session : undefined
-      if (session === undefined || session === null || typeof session.snapshotEvents !== 'function') {
-        const sessions = ctx.get('sessions')
-        if (sessions !== undefined && typeof sessions.get === 'function') {
-          const rec = sessions.get(agent.id)
-          session = rec && typeof rec.snapshotEvents === 'function' ? rec
-            : rec && rec.agent ? rec.agent.session
-            : rec && rec.session ? rec.session : undefined
-        }
-      }
-      if (session === undefined || session === null || typeof session.snapshotEvents !== 'function') {
-        diagHistory(agent, '历史不可用（无 snapshotEvents），相关性/隐式引用降级')
-        return ''
-      }
-      const events = session.snapshotEvents()
-      if (!Array.isArray(events)) {
-        diagHistory(agent, 'snapshotEvents 返回非数组，相关性/隐式引用降级')
-        return ''
-      }
-      const texts = []
-      for (const ev of events.slice(-40)) {
-        const t = eventText(ev)
-        if (t !== '') texts.push(t)
-      }
-      const result = texts.join('\n').slice(-4000)
-      diagHistory(agent, '读到 ' + events.length + ' 条历史事件 / ' + result.length + ' 字对话文本（相关性/隐式引用生效）')
-      return result
-    } catch (err) {
-      diagHistory(agent, '读历史异常：' + String(err && err.message ? err.message : err))
-      return ''
-    }
-  }
-
-  /** 隐式引用：最近历史出现 [id] 就刷新该条目 lastUsed（只改内存缓存，随下次工具落盘，避免每次装配写文件）。 */
-  function implicitTouch(state, file, ctxText) {
-    if (ctxText === '') return
-    const turn = Math.max(1, clock.currentTurn(file))
-    for (const entry of state.entries) {
-      if (entry.archived || entry.done || entry.lock) continue
-      if (ctxText.includes('[' + entry.id + ']')) entry.lastUsed = turn
-    }
-  }
-
-  // ---- 会话目录 -----------------------------------------------------------
-
-  function cwdOf(agent) {
-    try {
-      const direct = agent === undefined || agent === null ? undefined : agent.session
-      const directCwd = direct === undefined || direct === null ? undefined : direct.header?.cwd
-      if (typeof directCwd === 'string' && directCwd.trim() !== '') return directCwd.trim()
-    } catch {
-      /* agent.session 不是公开字段，取不到就换一条路 */
-    }
-    try {
-      const sessions = ctx.get('sessions')
-      if (sessions === undefined || typeof sessions.get !== 'function') return ''
-      const session = sessions.get(agent.id)
-      const cwd = session === undefined || session === null ? undefined : session.header?.cwd
-      return typeof cwd === 'string' ? cwd.trim() : ''
-    } catch {
-      return ''
-    }
-  }
-
-  // ---- 工具 ---------------------------------------------------------------
-
-  function toolContext(exec, scope) {
-    const agent = exec === undefined || exec === null ? undefined : exec.agent
-    const cwd = agent === undefined ? '' : cwdOf(agent)
-    if (cwd === '') return { cwd: '', file: '' }
-    const file = scope === 'project' ? store.projectFile(cwd) : store.memoryFile(cwd, sessionKey(agent))
-    return { cwd, file }
-  }
 
   const TOOL_OUTPUT = {
     schema: {
@@ -276,7 +158,7 @@ export function apply(ctx, config) {
         if (reason.length > MAX_REASON) {
           return { ok: false, message: `reason 太长（${reason.length} 字），请压缩到 ${MAX_REASON} 字以内。` }
         }
-        const { cwd, file } = toolContext(exec, input.scope)
+        const { cwd, file } = host.toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录，无法定位记忆文件。' }
         return store.withFileLock(file, () => {
           const state = store.readState(file)
@@ -335,7 +217,7 @@ export function apply(ctx, config) {
         for (const [k, v] of [['text', input.text], ['acceptance', input.acceptance], ['reason', input.reason], ['evidence', input.evidence]]) {
           if (typeof v === 'string') { const p = singleLineProblem(v, k); if (p !== undefined) return { ok: false, message: p } }
         }
-        const { cwd, file } = toolContext(exec, input.scope)
+        const { cwd, file } = host.toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
         // 执行命令前先确认条目存在，避免无效调用触发命令副作用（P2-2）。
         const preEntry = store.readState(file).entries.find((item) => item.id === id)
@@ -449,7 +331,7 @@ export function apply(ctx, config) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const id = typeof input.id === 'string' ? input.id.trim().toLowerCase() : ''
         if (id === '') return { ok: false, message: 'id 不能为空。' }
-        const { cwd, file } = toolContext(exec, input.scope)
+        const { cwd, file } = host.toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
         return store.withFileLock(file, () => {
           const state = store.readState(file)
@@ -468,7 +350,7 @@ export function apply(ctx, config) {
       parameters: { type: 'object', properties: { scope: { type: 'string', enum: ['session', 'project'], description: '记忆层：session（默认）或 project（跨会话项目共识）' } }, additionalProperties: false },
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
-        const { cwd, file } = toolContext(exec, input.scope)
+        const { cwd, file } = host.toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
         if (!existsSync(file)) {
           return { ok: true, message: `还没有 ${file}。需要时用 agentmd_write 创建。` }
@@ -496,7 +378,7 @@ export function apply(ctx, config) {
           ? input.ids.map((x) => (typeof x === 'string' ? x.trim().toLowerCase() : '')).filter((x) => x !== '')
           : []
         if (ids.length === 0) return { ok: false, message: 'ids 不能为空，传本轮用到的条目 id。' }
-        const { cwd, file } = toolContext(exec, input.scope)
+        const { cwd, file } = host.toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
         return store.withFileLock(file, () => {
           const state = store.readState(file)
@@ -539,16 +421,16 @@ export function apply(ctx, config) {
   // ---- 系统提示注入（按 agent，跟随其工作目录） ---------------------------
 
   function sectionFor(agent) {
-    const cwd = cwdOf(agent)
+    const cwd = host.cwdOf(agent)
     if (cwd === '') return ''
-    const file = store.memoryFile(cwd, sessionKey(agent))
+    const file = store.memoryFile(cwd, host.sessionKey(agent))
     try {
       // 先读文件恢复轮次基线，再推进——否则重启后首次装配会把持久化轮次重置为 1。
       const state = store.readState(file)
       // 子会话共享父文件：只有父会话的装配推进轮次钟，避免父+子重复计数加速降档。
-      if (!isSubagent(agent)) clock.bump(file)
-      const ctxText = recentContext(agent)
-      implicitTouch(state, file, ctxText)
+      if (!host.isSubagent(agent)) clock.bump(file)
+      const ctxText = host.recentContext(agent)
+      host.implicitTouch(state, file, ctxText)
       const projectBlock = renderProject(store.readState(store.projectFile(cwd)))
       const sepLen = projectBlock === '' ? 0 : 1
       const sessionBudget = maxChars > 0 ? Math.max(1, maxChars - projectBlock.length - sepLen) : 0
