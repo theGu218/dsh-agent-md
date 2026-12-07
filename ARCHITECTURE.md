@@ -1,4 +1,4 @@
-# dsh-agent-md · 项目结构大纲（v0.8.1）
+# dsh-agent-md · 项目结构大纲（v0.8.2）
 
 > 一句话：给 DeepSeek Harness（DSH）用的**会话级记忆插件**。每个会话一份 md 文件，每次模型请求自动注入；用工具层门槛约束"记什么、算不算完成、权重怎么定"。
 >
@@ -14,7 +14,7 @@
 | `cordis.patch.yml` | 向 DSH profile 插入插件行 `id: agent-md` |
 | `locale/zh.json`、`locale/en.json` | 插件管理面板的标题与描述 |
 | `icon.svg` | 插件图标 |
-| `tools/smoke.mjs` | 124 项冒烟测试，用假 ctx 跑，无需运行 DSH |
+| `tools/smoke.mjs` | 126 项冒烟测试，用假 ctx 跑，无需运行 DSH |
 | `PROBE.md` | DSH Host 接口探测记录（section 语义、装配步口径、历史可访问性） |
 | `UNDER_THE_HOOD.md` | 底层逻辑讲解（面向不熟悉 JS 的读者） |
 | `package.json` | 元数据、脚本、exports、`dsh.bundle.patch` |
@@ -128,7 +128,7 @@
 ## 6. 测试与打包
 
 - `npm run check` = `node --check index.js`
-- `npm test` = `node tools/smoke.mjs`（124 项断言，假 ctx）
+- `npm test` = `node tools/smoke.mjs`（126 项断言，假 ctx）
 - `package.json`：`exports`、`files`、`dsh.bundle.patch → cordis.patch.yml`
 
 ---

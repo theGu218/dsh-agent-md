@@ -2,6 +2,24 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.8.2] - 2026-12-07
+
+### Fixed
+
+- **R3 轮次淘汰回退**（外部分析报告指出，v0.8 的 boundMap 引入）：readState 缓存命中分支也恢复 turn 基线；saveState 取 `max(state.turn, currentTurn)` 杜绝回退；bumpTurn 与缓存命中刷新 LRU 位置（boundMap 改为淘汰最久未用，而非最早插入）。
+
+### Added
+
+- **历史读取可观测降级**：recentContext 每 agent 记一次 info 日志（读到 N 事件 / M 字，或"历史不可用降级"），不再静默吞失败——便于在真实 DSH 直接确认项7 是否生效。
+
+### Changed
+
+- 内部文档 PROBE.md / CODE_REVIEW.md 移出仓库（本地保留 + .gitignore）；公开文档保留 README/CHANGELOG/ARCHITECTURE/UNDER_THE_HOOD。
+
+### Tests
+
+- 冒烟 124 → 126：新增 turn 落盘单调不回退、重启续增回归。
+
 ## [0.8.1] - 2026-12-07
 
 ### Fixed

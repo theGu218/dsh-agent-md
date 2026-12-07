@@ -166,7 +166,7 @@ D:\my-project\.agentmd\session-12.md
 
 ```bash
 npm run check   # 语法检查
-npm test        # 124 项冒烟测试，用假 ctx 跑，不需要运行 DSH
+npm test        # 126 项冒烟测试，用假 ctx 跑，不需要运行 DSH
 ```
 
 目录：
