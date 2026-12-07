@@ -341,7 +341,7 @@ function makeHarness(cfg, cwd, sessionId, events) {
   }
   const hagent = {
     id: sessionId,
-    session: { header: hdr },
+    session: { header: hdr, snapshotEvents: () => (Array.isArray(events) ? events : []) },
     ctx: {
       get: (sv) => (sv === 'systemPrompt' ? prompt() : hctx.get(sv)),
       effect: (cb) => cb(),
@@ -434,7 +434,7 @@ rmSync(vDir, { recursive: true, force: true })
 
 // ==== v0.7 相关性与隐式引用 ===============================================
 const rDir = mkdtempSync(join(tmpdir(), 'dsh-agent-md-rel-'))
-const relEvents = [{ role: 'user', content: '记住，项目全局禁止引入任何UI框架，这是硬约束' }]
+const relEvents = [{ type: 'user/message', data: { content: [{ type: 'text', text: '记住，项目全局禁止引入任何UI框架，这是硬约束' }] } }]
 const rel = makeHarness({}, rDir, 'rel-a', relEvents)
 let rr = await rel.call('agentmd_write', { kind: 'fact', text: '项目全局禁止引入任何UI框架', weight: 2 })
 const relHotId = idOf(rr)
@@ -452,9 +452,20 @@ const impId = idOf(ir)
 for (let i = 0; i < 30; i++) imp1.mem()
 await imp1.call('agentmd_write', { kind: 'fact', text: '触发轮次落盘', weight: 1 })
 ok(lineFor(imp1.mem(), impId).includes('↓'), '无隐式引用时 w3 任务闲置降档（对照）')
-const imp2 = makeHarness({}, impDir, 'imp-a', [{ role: 'assistant', content: '参考了 [' + impId + '] 完成设计' }])
+const imp2 = makeHarness({}, impDir, 'imp-a', [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '参考了 [' + impId + '] 完成设计' }] } } }])
 ok(!lineFor(imp2.mem(), impId).includes('↓'), '历史出现 [id] → 隐式引用续温，不再降档')
 rmSync(impDir, { recursive: true, force: true })
+// ==== v0.8.1 项7 真实事件结构专项 ====
+const x7Dir = mkdtempSync(join(tmpdir(), 'dsh-md-x7-'))
+const x7sys = makeHarness({}, x7Dir, 'x7sys', [{ type: 'system/message', data: { message: { content: [{ type: 'text', text: '项目全局禁止引入任何UI框架' }] } } }])
+let x7r = await x7sys.call('agentmd_write', { kind: 'fact', text: '项目全局禁止引入任何UI框架', weight: 2 })
+const x7sysId = idOf(x7r)
+ok(!lineFor(x7sys.mem(), x7sysId).includes('🎯'), 'system/message 被排除（不自指）')
+const x7str = makeHarness({}, x7Dir, 'x7str', [{ type: 'assistant/message', data: { stream: [{ type: 'text-chunks', texts: ['讨论', '项目全局禁止引入任何UI框架'] }] } }])
+x7r = await x7str.call('agentmd_write', { kind: 'fact', text: '项目全局禁止引入任何UI框架', weight: 2 })
+const x7strId = idOf(x7r)
+ok(lineFor(x7str.mem(), x7strId).includes('🎯'), 'assistant stream 文本参与相关性')
+rmSync(x7Dir, { recursive: true, force: true })
 
 // ==== v0.8 回归：P1-1 多行字段 / 保留标记 ====
 const xmDir = mkdtempSync(join(tmpdir(), 'dsh-md-m-'))

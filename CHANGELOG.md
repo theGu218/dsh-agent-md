@@ -2,6 +2,19 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.8.1] - 2026-12-07
+
+### Fixed
+
+- **项7 相关性/隐式引用在真实 DSH 中是死代码**（经检索本机真实 app.asar 证实并修复）：
+  - 真实事件为 `{type, data}`（`user/message`→`data.content[]`；`assistant/message`→`data.message.content` + `stream[].texts`）。旧 `eventText` 按猜测结构解析，对真实事件恒返回空。改为按真实结构解析，只取用户/助手消息，排除 system/developer（避免自指注入记忆）。
+  - Session 挂在 `agent.session`；`sessions.get(id)` 返回 controller record 而非 Session。`recentContext` 改为优先 `agent.session.snapshotEvents()`，附 sessions.get 解包兜底。
+- PROBE.md 更新为已证实的真实事件结构（修正早期猜测）。
+
+### Tests
+
+- 冒烟测试 122 → 124 项：相关性/隐式引用夹具改用真实 DSH 事件结构；新增 system/message 排除、assistant stream 文本专项。
+
 ## [0.8.0] - 2026-12-07
 
 ### Fixed（依据 CODE_REVIEW.md，全部独立复现后修复）

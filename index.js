@@ -288,26 +288,36 @@ function clip(text, max) {
   return text.length <= max ? text : text.slice(0, max) + '…'
 }
 
-/** 从历史事件里提取纯文本（防御式：覆盖常见字段，未知结构返回空串）。 */
-function eventText(ev) {
-  if (typeof ev === 'string') return ev
-  if (ev === null || typeof ev !== 'object') return ''
+/** 从 ContentBlock[] 取 text 块（DSH 消息内容结构：{type:"text",text}）。 */
+function blocksText(content) {
+  if (!Array.isArray(content)) return ''
   const parts = []
-  const push = (x) => { if (typeof x === 'string' && x !== '') parts.push(x) }
-  push(ev.text)
-  push(ev.delta)
-  if (typeof ev.content === 'string') push(ev.content)
-  else if (Array.isArray(ev.content)) {
-    for (const c of ev.content) {
-      if (typeof c === 'string') push(c)
-      else if (c !== null && typeof c === 'object') push(c.text)
-    }
-  }
-  if (ev.message !== null && typeof ev.message === 'object') {
-    push(ev.message.text)
-    if (typeof ev.message.content === 'string') push(ev.message.content)
+  for (const b of content) {
+    if (b !== null && typeof b === 'object' && b.type === 'text' && typeof b.text === 'string' && b.text !== '') parts.push(b.text)
   }
   return parts.join('\n')
+}
+
+/** 从真实 DSH 会话事件取对话文本。事件为 {type, data}：
+ * user/message → data.content；assistant/message → data.message.content（+ stream 文本）。
+ * 只取用户/助手消息，排除 system/developer（含本插件注入的记忆，避免自指）。 */
+function eventText(ev) {
+  if (ev === null || typeof ev !== 'object') return ''
+  const type = ev.type
+  if (type !== 'user/message' && type !== 'assistant/message') return ''
+  const data = ev.data !== null && typeof ev.data === 'object' ? ev.data : {}
+  const message = type === 'user/message' ? data : (data.message !== null && typeof data.message === 'object' ? data.message : {})
+  let text = blocksText(message.content)
+  if (text === '' && Array.isArray(data.stream)) {
+    const parts = []
+    for (const rec of data.stream) {
+      if (rec !== null && typeof rec === 'object' && Array.isArray(rec.texts)) {
+        for (const t of rec.texts) if (typeof t === 'string') parts.push(t)
+      }
+    }
+    text = parts.join('')
+  }
+  return text
 }
 
 /** 字符二元组集合（无依赖的中文相关度近似）。 */
@@ -634,12 +644,20 @@ export function apply(ctx, config) {
     return false
   }
 
-  /** 读最近对话文本（防御式：优先同步 snapshotEvents，取不到返回空串 → 相关性/隐式引用静默降级）。 */
+  /** 读最近对话文本。Session 挂在 agent.session（DSH 真实结构）；sessions.get(id) 返回 controller
+   * record 未必是 Session，故优先 agent.session，再退回多种解包。取不到静默降级。 */
   function recentContext(agent) {
     try {
-      const sessions = ctx.get('sessions')
-      if (sessions === undefined || typeof sessions.get !== 'function') return ''
-      const session = sessions.get(agent.id)
+      let session = agent !== undefined && agent !== null ? agent.session : undefined
+      if (session === undefined || session === null || typeof session.snapshotEvents !== 'function') {
+        const sessions = ctx.get('sessions')
+        if (sessions !== undefined && typeof sessions.get === 'function') {
+          const rec = sessions.get(agent.id)
+          session = rec && typeof rec.snapshotEvents === 'function' ? rec
+            : rec && rec.agent ? rec.agent.session
+            : rec && rec.session ? rec.session : undefined
+        }
+      }
       if (session === undefined || session === null || typeof session.snapshotEvents !== 'function') return ''
       const events = session.snapshotEvents()
       if (!Array.isArray(events)) return ''
