@@ -564,7 +564,7 @@ export function apply(ctx, config) {
     }
   }
 
-  function log(level, text, err) {
+  function log(level, text, err?) {
     try {
       const logger = ctx.logger
       if (logger === undefined || typeof logger[level] !== 'function') return

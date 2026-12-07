@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply, name } from '../index.js'
+import { apply, name } from '../dist/index.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'dsh-agent-md-'))
 const failures = []

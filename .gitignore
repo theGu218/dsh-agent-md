@@ -9,3 +9,6 @@ agent.md
 # 内部工作笔记（本地保留，不推送）
 PROBE.md
 CODE_REVIEW.md
+
+# TypeScript 编译产物（发布时构建）
+dist/

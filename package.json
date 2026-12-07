@@ -17,8 +17,10 @@
     "node": ">=22"
   },
   "scripts": {
-    "check": "node --check index.js",
-    "test": "node tools/smoke.mjs"
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && node tools/smoke.mjs",
+    "prepublishOnly": "npm run build"
   },
   "keywords": [
     "deepseek",
@@ -33,12 +35,12 @@
     "记忆"
   ],
   "exports": {
-    ".": "./index.js",
+    ".": "./dist/index.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
-    "index.js",
+    "dist",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -54,5 +56,9 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
   }
 }
