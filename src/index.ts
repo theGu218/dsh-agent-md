@@ -32,21 +32,13 @@ import { promisify } from 'node:util'
 import { parse, serialize, emptyState, cloneState, clampWeight, checkEvidence, singleLineProblem, eventText, clip } from './format.js'
 import { renderInjection, renderFull, renderProject } from './render.js'
 import { RULES_TEXT } from './rules.js'
+import { boundMap } from './util.js'
+import { createClock } from './clock.js'
 
 const execFileAsync = promisify(execFile)
 
 /** Windows 的 npm 是 .cmd shim，execFile 无 shell 无法启动（ENOENT/EINVAL）。
  * 解析 npm-cli.js 用当前 Node 可执行文件直接跑，保持无 shell；其余命令（.exe）原样启动。 */
-/** 有界 Map：超出上限按插入序淘汰最旧键。cache 可重建、turn 已落盘，淘汰安全。 */
-function boundMap(map, max) {
-  if (map.size <= max) return
-  let n = map.size - max
-  for (const key of map.keys()) {
-    map.delete(key)
-    if (--n <= 0) break
-  }
-}
-
 function resolveVerifySpawn(command, args) {
   if (command === 'npm') {
     const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
@@ -76,7 +68,6 @@ const DEFAULT_VERIFY_ALLOWLIST = ['npm', 'node', 'git', 'wc']
 const DEFAULT_VERIFY_TIMEOUT = 30000
 /** 缓存/轮次 Map 的安全阀上限（防长生命周期宿主无界增长，P3-1）。 */
 const MAX_CACHE_FILES = 256
-const MAX_TURN_FILES = 1024
 export function apply(ctx, config) {
   const cfg = config !== null && typeof config === 'object' ? config : {}
   const positive = (value, fallback) =>
@@ -95,8 +86,7 @@ export function apply(ctx, config) {
 
   const cache = new Map()
   const installed = new Map()
-  /** 轮次钟：每次父会话装配 +1，按文件计；落盘到文件 turn 标记，重启后恢复基线。 */
-  const turns = new Map()
+  const clock = createClock()
 
   /** 按文件写互斥：工具调用可能并发交错，读-改-写必须排队，避免丢更新。 */
   const writeLocks = new Map()
@@ -108,16 +98,6 @@ export function apply(ctx, config) {
     // 锁链结束后若仍是当前尾则删除键，避免 Promise 链无界保留（P3-1）。
     tail.then(() => { if (writeLocks.get(file) === tail) writeLocks.delete(file) })
     return run
-  }
-
-  function currentTurn(file) {
-    return turns.get(file) || 0
-  }
-  function bumpTurn(file) {
-    const next = currentTurn(file) + 1
-    turns.delete(file)
-    turns.set(file, next)
-    boundMap(turns, MAX_TURN_FILES)
   }
 
   /** 真实验收命令：仅 allowVerify 开启时执行；裸命令名 + 白名单 + execFile（无 shell）+ 超时。 */
@@ -290,7 +270,7 @@ export function apply(ctx, config) {
   /** 隐式引用：最近历史出现 [id] 就刷新该条目 lastUsed（只改内存缓存，随下次工具落盘，避免每次装配写文件）。 */
   function implicitTouch(state, file, ctxText) {
     if (ctxText === '') return
-    const turn = Math.max(1, currentTurn(file))
+    const turn = Math.max(1, clock.currentTurn(file))
     for (const entry of state.entries) {
       if (entry.archived || entry.done || entry.lock) continue
       if (ctxText.includes('[' + entry.id + ']')) entry.lastUsed = turn
@@ -321,7 +301,7 @@ export function apply(ctx, config) {
     const hit = cache.get(file)
     if (hit !== undefined && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
       // 缓存命中也恢复轮次基线 + 刷新 LRU 位置（修 R3：turns 被淘汰后不再把 turn 写回 0）。
-      if (!turns.has(file) && hit.state.turn > 0) { turns.set(file, hit.state.turn); boundMap(turns, MAX_TURN_FILES) }
+      clock.ensureBaseline(file, hit.state.turn)
       cache.delete(file)
       cache.set(file, hit)
       return hit.state
@@ -336,14 +316,14 @@ export function apply(ctx, config) {
     }
     const state = parse(text)
     // 轮次钟懒持久化：首次读到该文件时，用文件里的 turn 标记恢复基线（跨重启续计）。
-    if (!turns.has(file) && state.turn > 0) { turns.set(file, state.turn); boundMap(turns, MAX_TURN_FILES) }
+    clock.ensureBaseline(file, state.turn)
     cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, state })
     boundMap(cache, MAX_CACHE_FILES)
     return state
   }
 
   function saveState(file, state) {
-    state.turn = Math.max(state.turn || 0, currentTurn(file))
+    state.turn = Math.max(state.turn || 0, clock.currentTurn(file))
     const text = serialize(state)
     try {
       mkdirSync(dirname(file), { recursive: true })
@@ -479,7 +459,7 @@ export function apply(ctx, config) {
             reason,
             lock,
             uses: 0,
-            lastUsed: Math.max(1, currentTurn(file)),
+            lastUsed: Math.max(1, clock.currentTurn(file)),
             continuation: [],
           })
           saveState(file, state)
@@ -659,7 +639,7 @@ export function apply(ctx, config) {
           return { ok: true, message: `还没有 ${file}。需要时用 agentmd_write 创建。` }
         }
         const state = readState(file)
-        return { ok: true, message: renderFull(state, file, currentTurn(file), decayTurns) }
+        return { ok: true, message: renderFull(state, file, clock.currentTurn(file), decayTurns) }
       },
     },
     {
@@ -685,7 +665,7 @@ export function apply(ctx, config) {
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
         return withFileLock(file, () => {
           const state = readState(file)
-          const turn = Math.max(1, currentTurn(file))
+          const turn = Math.max(1, clock.currentTurn(file))
           const touched = []
           for (const id of ids) {
             const entry = state.entries.find((item) => item.id === id)
@@ -731,13 +711,13 @@ export function apply(ctx, config) {
       // 先读文件恢复轮次基线，再推进——否则重启后首次装配会把持久化轮次重置为 1。
       const state = readState(file)
       // 子会话共享父文件：只有父会话的装配推进轮次钟，避免父+子重复计数加速降档。
-      if (!isSubagent(agent)) bumpTurn(file)
+      if (!isSubagent(agent)) clock.bump(file)
       const ctxText = recentContext(agent)
       implicitTouch(state, file, ctxText)
       const projectBlock = renderProject(readState(projectFile(cwd)))
       const sepLen = projectBlock === '' ? 0 : 1
       const sessionBudget = maxChars > 0 ? Math.max(1, maxChars - projectBlock.length - sepLen) : 0
-      const sessionText = renderInjection(state, file, sessionBudget, currentTurn(file), decayTurns, w3Limit, lockLimit, ctxText)
+      const sessionText = renderInjection(state, file, sessionBudget, clock.currentTurn(file), decayTurns, w3Limit, lockLimit, ctxText)
       let text = projectBlock === '' ? sessionText : projectBlock + '\n' + sessionText
       // 全局预算：最终注入（项目块+会话块）不得超过 maxPromptChars。
       if (maxChars > 0 && text.length > maxChars) {
