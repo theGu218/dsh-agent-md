@@ -2,6 +2,29 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.8.0] - 2026-12-07
+
+### Fixed（依据 CODE_REVIEW.md，全部独立复现后修复）
+
+- **P1-1 多行字段/保留标记破坏往返**：write/update 拒绝 text/reason/acceptance/evidence 含换行；parse 取行尾最后一个元数据注释、managed/turn 标记整行锚定，正文混入伪 meta 不再误判；真实验收多行 stdout 压成单行并按 MAX_EVIDENCE 限长存入证据。
+- **P1-2 重启轮次重置**：sectionFor 先 readState 恢复基线再 bumpTurn，重启后首次装配不再把持久化轮次重置为 1。
+- **P1-3 maxPromptChars 失效**：硬切预留后缀空间；项目块+会话块统一全局预算，最终注入严格 ≤ maxPromptChars（含极小预算）。
+- **P2-1 update 绕过 w3 理由**：update 在 saveState 前对终态校验 w3 必须附 reason，覆盖 w2→w3 状态迁移。
+- **P2-2 验收命令副作用/并发窗口**：执行命令前先确认条目存在；记录验收对象指纹，命令期间内容/验收标准被改则拒绝完成。
+- **P2-3 Windows npm 验收不可用**：解析 npm-cli.js 用 process.execPath 无 shell 执行（不再 ENOENT/EINVAL）。
+- **R2 读失败覆盖旧内容**：readState 区分 ENOENT 与真实 I/O 故障，后者失败关闭并限频告警，避免把故障当空记忆后覆盖。
+
+### Changed
+
+- **P3-1 Map 生命周期**：写锁链结束后清理尾键；cache/turns 加有界安全阀（256/1024）防长生命周期无界增长。
+- **R1 文件名加固**：会话 id 含被清洗字符时附加短哈希防碰撞；保留名 project 让位项目共识层（session-project.md）。
+- **4.2 memoryDir 边界**：越出工作目录（../）回退默认 .agentmd 并告警。
+- **4.1 安全文档**：README 明确 allowVerify 非沙箱，等价于允许模型在工作目录执行代码。
+
+### Tests
+
+- 冒烟测试 102 → 122 项：新增多行/伪 meta 往返、重启两种顺序、全局预算（含极小）、update 终态理由、无效 id 不执行命令、Windows npm 验收、保留名/目录边界回归。
+
 ## [0.7.0] - 2026-12-06
 
 ### Added

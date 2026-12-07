@@ -24,12 +24,33 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
+
+/** Windows 的 npm 是 .cmd shim，execFile 无 shell 无法启动（ENOENT/EINVAL）。
+ * 解析 npm-cli.js 用当前 Node 可执行文件直接跑，保持无 shell；其余命令（.exe）原样启动。 */
+/** 有界 Map：超出上限按插入序淘汰最旧键。cache 可重建、turn 已落盘，淘汰安全。 */
+function boundMap(map, max) {
+  if (map.size <= max) return
+  let n = map.size - max
+  for (const key of map.keys()) {
+    map.delete(key)
+    if (--n <= 0) break
+  }
+}
+
+function resolveVerifySpawn(command, args) {
+  if (command === 'npm') {
+    const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    if (existsSync(npmCli)) return { file: process.execPath, args: [npmCli, ...args] }
+    if (process.platform === 'win32') return null
+  }
+  return { file: command, args }
+}
 
 export const name = 'dsh-agent-md'
 
@@ -49,8 +70,11 @@ const DEFAULT_LOCK_LIMIT = 10
 /** 真实验收命令默认白名单（仅裸命令名，无 shell）。需 allowVerify=true 才启用。 */
 const DEFAULT_VERIFY_ALLOWLIST = ['npm', 'node', 'git', 'wc']
 const DEFAULT_VERIFY_TIMEOUT = 30000
+/** 缓存/轮次 Map 的安全阀上限（防长生命周期宿主无界增长，P3-1）。 */
+const MAX_CACHE_FILES = 256
+const MAX_TURN_FILES = 1024
 const MANAGED_MARK = '<!-- dsh-agent-md:managed v1 -->'
-const TURN_RE = /<!--\s*dsh-agent-md:turn\s+(\d+)\s*-->/
+const TURN_RE = /^<!--\s*dsh-agent-md:turn\s+(\d+)\s*-->$/
 const META_RE = /<!--\s*m:([A-Za-z0-9]{1,16})\s+w(\d+)(?:\s+(lock))?(?:\s+u(\d+))?(?:\s+t(\d+))?\s*-->/
 const TASK_SECTION_RE = /任务|待办|task|todo/i
 const ARCHIVE_SECTION_RE = /归档|archive/i
@@ -130,6 +154,22 @@ function checkEvidence(evidence) {
   return undefined
 }
 
+const META_RE_G = new RegExp(META_RE.source, 'g')
+/** 取行内最后一个元数据注释（真实 meta 在行尾）；正文里混入的伪 meta 不会被误认。 */
+function lastMeta(line) {
+  META_RE_G.lastIndex = 0
+  let m
+  let last = null
+  while ((m = META_RE_G.exec(line)) !== null) last = m
+  return last
+}
+
+/** 单行字段校验：拒绝换行（多行会破坏 serialize/parse 往返一致）。 */
+function singleLineProblem(value, field) {
+  if (/[\r\n]/.test(value)) return field + ' 必须是单行文本，不能含换行；请压缩成一行（多行内容会破坏记忆文件结构）。'
+  return undefined
+}
+
 function parse(text) {
   const entries = []
   const freeText = []
@@ -143,8 +183,8 @@ function parse(text) {
       current = null
       continue
     }
-    if (line.indexOf(MANAGED_MARK) >= 0) continue
-    const turnMark = TURN_RE.exec(line)
+    if (line.trim() === MANAGED_MARK) continue
+    const turnMark = TURN_RE.exec(line.trim())
     if (turnMark !== null) {
       turn = Number(turnMark[1])
       continue
@@ -172,7 +212,7 @@ function parse(text) {
       current.continuation.push(line)
       continue
     }
-    const meta = line.match(META_RE)
+    const meta = lastMeta(line)
     if (meta === null) {
       current = null
       freeText.push(line)
@@ -375,7 +415,9 @@ function renderInjection(state, file, maxChars, turn, decayTurns, w3Limit, lockL
     const text = build(level)
     if (text.length <= maxChars) return text
   }
-  return build(3).slice(0, maxChars) + '\n…（已达配置的注入上限，用 `agentmd_read` 查看全部）'
+  const suffix = '\n…（已达配置的注入上限，用 `agentmd_read` 查看全部）'
+  const body = build(3)
+  return maxChars > suffix.length ? body.slice(0, maxChars - suffix.length) + suffix : body.slice(0, maxChars)
 }
 
 function renderFull(state, file, turn, decayTurns) {
@@ -456,7 +498,10 @@ export function apply(ctx, config) {
   function withFileLock(file, fn) {
     const prev = writeLocks.get(file) || Promise.resolve()
     const run = prev.then(fn, fn)
-    writeLocks.set(file, run.then(() => {}, () => {}))
+    const tail = run.then(() => {}, () => {})
+    writeLocks.set(file, tail)
+    // 锁链结束后若仍是当前尾则删除键，避免 Promise 链无界保留（P3-1）。
+    tail.then(() => { if (writeLocks.get(file) === tail) writeLocks.delete(file) })
     return run
   }
 
@@ -465,6 +510,7 @@ export function apply(ctx, config) {
   }
   function bumpTurn(file) {
     turns.set(file, currentTurn(file) + 1)
+    boundMap(turns, MAX_TURN_FILES)
   }
 
   /** 真实验收命令：仅 allowVerify 开启时执行；裸命令名 + 白名单 + execFile（无 shell）+ 超时。 */
@@ -484,20 +530,24 @@ export function apply(ctx, config) {
     if (args.length > 32 || args.some((x) => x.length > 500)) {
       return { ok: false, message: 'verify.args 过长或过多。' }
     }
+    const spawn = resolveVerifySpawn(command, args)
+    if (spawn === null) {
+      return { ok: false, message: '此平台无法以无 shell 方式启动 ' + command + '（Windows 的 npm 是 .cmd 且未找到 npm-cli.js）。请改用 node 直接跑脚本。' }
+    }
     try {
-      const { stdout } = await execFileAsync(command, args, {
+      const { stdout } = await execFileAsync(spawn.file, spawn.args, {
         cwd,
         timeout: verifyTimeout,
         windowsHide: true,
         shell: false,
         maxBuffer: 1024 * 1024,
       })
-      const out = (stdout || '').trim()
-      const evidence = '验证命令 ' + command + (args.length > 0 ? ' ' + args.join(' ') : '') + ' → exit 0' + (out !== '' ? '\n' + clip(out, 300) : '')
+      const out = (stdout || '').replace(/\s+/g, ' ').trim()
+      const evidence = clip('验证命令 ' + command + (args.length > 0 ? ' ' + args.join(' ') : '') + ' → exit 0' + (out !== '' ? ' | ' + out : ''), MAX_EVIDENCE)
       return { ok: true, evidence }
     } catch (err) {
       const code = err && err.code !== undefined ? err.code : '?'
-      const detail = ((err && (err.stderr || err.stdout)) || (err && err.message) || String(err)).toString().trim()
+      const detail = ((err && (err.stderr || err.stdout)) || (err && err.message) || String(err)).toString().replace(/\s+/g, ' ').trim()
       return { ok: false, message: `验收命令失败（exit ${code}）：${clip(detail, 300)}。完成被拒绝，请修复后重试。` }
     }
   }
@@ -520,13 +570,25 @@ export function apply(ctx, config) {
   function fileNameFor(sessionId) {
     const raw = String(sessionId === undefined || sessionId === null ? '' : sessionId)
     const safe = raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
-    return (safe === '' ? 'session' : safe) + '.md'
+    let base = safe === '' ? 'session' : safe
+    // 原始 id 含被清洗/截断的字符时附加短哈希，避免不同 id 碰撞到同一文件（R1）。
+    if (raw !== safe) base += '-' + createHash('sha1').update(raw).digest('hex').slice(0, 8)
+    // 保留名 project 留给项目共识层，避免会话文件与 project.md 相撞（R1）。
+    if (base === 'project') base = 'session-project'
+    return base + '.md'
   }
 
   function memoryDir(cwd) {
     const raw = typeof cfg.memoryDir === 'string' && cfg.memoryDir.trim() !== '' ? cfg.memoryDir.trim() : DEFAULT_DIR
-    const name = isAbsolute(raw) ? DEFAULT_DIR : raw
-    return join(resolve(cwd), name)
+    const root = resolve(cwd)
+    if (isAbsolute(raw)) return join(root, DEFAULT_DIR)
+    const target = resolve(root, raw)
+    // memoryDir 必须留在工作目录内；../ 逃逸回退默认目录（4.2）。
+    if (target !== root && !target.startsWith(root + sep)) {
+      log('warn', 'dsh-agent-md: memoryDir 越出工作目录，已回退 .agentmd：' + raw)
+      return join(root, DEFAULT_DIR)
+    }
+    return target
   }
 
   function memoryFile(cwd, sessionId) {
@@ -602,13 +664,26 @@ export function apply(ctx, config) {
     }
   }
 
+  /** I/O 异常限频告警（每文件 30s 一次），避免静默把故障当成空记忆。 */
+  const ioWarned = new Map()
+  function ioWarn(file, err) {
+    const now = Date.now()
+    if (now - (ioWarned.get(file) || 0) < 30000) return
+    ioWarned.set(file, now)
+    log('warn', 'dsh-agent-md: 记忆文件 I/O 异常（' + (err && err.code ? err.code : '未知') + '）：' + file)
+  }
+
   function readState(file) {
     let stat
     try {
       stat = statSync(file)
-    } catch {
-      cache.delete(file)
-      return emptyState()
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        cache.delete(file)
+        return emptyState()
+      }
+      ioWarn(file, err)
+      throw new Error('读取记忆文件失败（' + (err && err.code) + '），为避免覆盖旧内容已中止：' + file)
     }
     const hit = cache.get(file)
     if (hit !== undefined && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
@@ -617,13 +692,16 @@ export function apply(ctx, config) {
     let text = ''
     try {
       text = readFileSync(file, 'utf8')
-    } catch {
-      return emptyState()
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return emptyState()
+      ioWarn(file, err)
+      throw new Error('读取记忆文件失败（' + (err && err.code) + '），为避免覆盖旧内容已中止：' + file)
     }
     const state = parse(text)
     // 轮次钟懒持久化：首次读到该文件时，用文件里的 turn 标记恢复基线（跨重启续计）。
-    if (!turns.has(file) && state.turn > 0) turns.set(file, state.turn)
+    if (!turns.has(file) && state.turn > 0) { turns.set(file, state.turn); boundMap(turns, MAX_TURN_FILES) }
     cache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, state })
+    boundMap(cache, MAX_CACHE_FILES)
     return state
   }
 
@@ -715,6 +793,10 @@ export function apply(ctx, config) {
       },
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
+        // 单行字段校验：换行会破坏记忆文件结构（P1-1）。
+        for (const [k, v] of [['text', input.text], ['reason', input.reason], ['acceptance', input.acceptance]]) {
+          if (typeof v === 'string') { const p = singleLineProblem(v, k); if (p !== undefined) return { ok: false, message: p } }
+        }
         const kind = input.kind === 'task' ? 'task' : 'fact'
         if (input.scope === 'project' && kind === 'task') {
           return { ok: false, message: '项目共识层（project.md）只记事实/约束/决定；任务请写在会话层（scope=session）。' }
@@ -797,12 +879,23 @@ export function apply(ctx, config) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const id = typeof input.id === 'string' ? input.id.trim().toLowerCase() : ''
         if (id === '') return { ok: false, message: 'id 不能为空。' }
+        // 单行字段校验：换行会破坏记忆文件结构（P1-1）。
+        for (const [k, v] of [['text', input.text], ['acceptance', input.acceptance], ['reason', input.reason], ['evidence', input.evidence]]) {
+          if (typeof v === 'string') { const p = singleLineProblem(v, k); if (p !== undefined) return { ok: false, message: p } }
+        }
         const { cwd, file } = toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
+        // 执行命令前先确认条目存在，避免无效调用触发命令副作用（P2-2）。
+        const preEntry = readState(file).entries.find((item) => item.id === id)
+        if (preEntry === undefined) {
+          return { ok: false, message: `没有 id 为 ${id} 的条目。用 agentmd_read 查看现有 id。` }
+        }
         // 真实验收命令（可选）：在锁外执行，避免长时间命令占用文件锁。
         let verifiedEvidence = ''
+        let fingerprint = ''
         if (input.verify !== undefined) {
           if (input.done !== true) return { ok: false, message: 'verify 需配合 done=true：先跑命令，exit 0 才标完成。' }
+          fingerprint = preEntry.text + '\u0000' + preEntry.acceptance
           const vr = await runVerify(input.verify, cwd)
           if (!vr.ok) return { ok: false, message: vr.message }
           verifiedEvidence = vr.evidence
@@ -812,6 +905,10 @@ export function apply(ctx, config) {
           const entry = state.entries.find((item) => item.id === id)
           if (entry === undefined) {
             return { ok: false, message: `没有 id 为 ${id} 的条目。用 agentmd_read 查看现有 id。` }
+          }
+          // 并发窗口：验收期间内容/验收标准被改 → 旧证据不再对应，拒绝（P2-2）。
+          if (input.verify !== undefined && entry.text + '\u0000' + entry.acceptance !== fingerprint) {
+            return { ok: false, message: '验收命令执行期间该任务的内容或验收标准被修改，旧证据已不对应。请重新验收。' }
           }
           if (typeof input.text === 'string' && input.text.trim() !== '') {
             if (input.text.trim().length > MAX_TEXT) {
@@ -870,6 +967,10 @@ export function apply(ctx, config) {
               if (!entry.lock && entry.weight > 1) entry.weight = 1
             }
             entry.archived = input.archive
+          }
+          // 终态校验：w3 必须附 reason，覆盖 w2→w3 等状态迁移（P2-1）。
+          if (entry.weight === 3 && entry.reason.trim().length < 4) {
+            return { ok: false, message: 'w3 条目必须附 reason（一行理由，≥4 字）：为什么影响正确性、为什么不可重查。请在本次 update 提供 reason，或降为 w2。' }
           }
           saveState(file, state)
           return {
@@ -990,15 +1091,25 @@ export function apply(ctx, config) {
     if (cwd === '') return ''
     const file = memoryFile(cwd, sessionKey(agent))
     try {
+      // 先读文件恢复轮次基线，再推进——否则重启后首次装配会把持久化轮次重置为 1。
+      const state = readState(file)
       // 子会话共享父文件：只有父会话的装配推进轮次钟，避免父+子重复计数加速降档。
       if (!isSubagent(agent)) bumpTurn(file)
-      const state = readState(file)
       const ctxText = recentContext(agent)
       implicitTouch(state, file, ctxText)
       const projectBlock = renderProject(readState(projectFile(cwd)))
-      const budget = maxChars > 0 ? Math.max(120, maxChars - projectBlock.length) : 0
-      const sessionText = renderInjection(state, file, budget, currentTurn(file), decayTurns, w3Limit, lockLimit, ctxText)
-      return projectBlock === '' ? sessionText : projectBlock + '\n' + sessionText
+      const sepLen = projectBlock === '' ? 0 : 1
+      const sessionBudget = maxChars > 0 ? Math.max(1, maxChars - projectBlock.length - sepLen) : 0
+      const sessionText = renderInjection(state, file, sessionBudget, currentTurn(file), decayTurns, w3Limit, lockLimit, ctxText)
+      let text = projectBlock === '' ? sessionText : projectBlock + '\n' + sessionText
+      // 全局预算：最终注入（项目块+会话块）不得超过 maxPromptChars。
+      if (maxChars > 0 && text.length > maxChars) {
+        const suffix = '\n…（已达注入上限，用 agentmd_read 查看全部）'
+        text = maxChars > suffix.length
+          ? text.slice(0, maxChars - suffix.length) + suffix
+          : '…（注入上限极小，用 agentmd_read 查看）'.slice(0, maxChars)
+      }
+      return text
     } catch (err) {
       log('warn', 'dsh-agent-md: 渲染 agent.md 失败', err)
       return ''
