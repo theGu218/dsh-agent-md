@@ -519,7 +519,9 @@ export function apply(ctx, config) {
     return turns.get(file) || 0
   }
   function bumpTurn(file) {
-    turns.set(file, currentTurn(file) + 1)
+    const next = currentTurn(file) + 1
+    turns.delete(file)
+    turns.set(file, next)
     boundMap(turns, MAX_TURN_FILES)
   }
 
@@ -644,8 +646,17 @@ export function apply(ctx, config) {
     return false
   }
 
+  /** 一次性历史诊断（每 agent 一次）：可观测降级，不再静默吞失败（项7 教训）。 */
+  const historyDiag = new Set()
+  function diagHistory(agent, msg) {
+    const id = agent !== undefined && agent !== null && agent.id != null ? String(agent.id) : '?'
+    if (historyDiag.has(id)) return
+    historyDiag.add(id)
+    log('info', 'dsh-agent-md: ' + msg)
+  }
+
   /** 读最近对话文本。Session 挂在 agent.session（DSH 真实结构）；sessions.get(id) 返回 controller
-   * record 未必是 Session，故优先 agent.session，再退回多种解包。取不到静默降级。 */
+   * record 未必是 Session，故优先 agent.session，再退回多种解包。取不到记一次日志（可观测降级）。 */
   function recentContext(agent) {
     try {
       let session = agent !== undefined && agent !== null ? agent.session : undefined
@@ -658,16 +669,25 @@ export function apply(ctx, config) {
             : rec && rec.session ? rec.session : undefined
         }
       }
-      if (session === undefined || session === null || typeof session.snapshotEvents !== 'function') return ''
+      if (session === undefined || session === null || typeof session.snapshotEvents !== 'function') {
+        diagHistory(agent, '历史不可用（无 snapshotEvents），相关性/隐式引用降级')
+        return ''
+      }
       const events = session.snapshotEvents()
-      if (!Array.isArray(events)) return ''
+      if (!Array.isArray(events)) {
+        diagHistory(agent, 'snapshotEvents 返回非数组，相关性/隐式引用降级')
+        return ''
+      }
       const texts = []
       for (const ev of events.slice(-40)) {
         const t = eventText(ev)
         if (t !== '') texts.push(t)
       }
-      return texts.join('\n').slice(-4000)
-    } catch {
+      const result = texts.join('\n').slice(-4000)
+      diagHistory(agent, '读到 ' + events.length + ' 条历史事件 / ' + result.length + ' 字对话文本（相关性/隐式引用生效）')
+      return result
+    } catch (err) {
+      diagHistory(agent, '读历史异常：' + String(err && err.message ? err.message : err))
       return ''
     }
   }
@@ -705,6 +725,10 @@ export function apply(ctx, config) {
     }
     const hit = cache.get(file)
     if (hit !== undefined && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+      // 缓存命中也恢复轮次基线 + 刷新 LRU 位置（修 R3：turns 被淘汰后不再把 turn 写回 0）。
+      if (!turns.has(file) && hit.state.turn > 0) { turns.set(file, hit.state.turn); boundMap(turns, MAX_TURN_FILES) }
+      cache.delete(file)
+      cache.set(file, hit)
       return hit.state
     }
     let text = ''
@@ -724,7 +748,7 @@ export function apply(ctx, config) {
   }
 
   function saveState(file, state) {
-    state.turn = currentTurn(file)
+    state.turn = Math.max(state.turn || 0, currentTurn(file))
     const text = serialize(state)
     try {
       mkdirSync(dirname(file), { recursive: true })
