@@ -18,6 +18,7 @@ export function createClock() {
     /** 首读文件时恢复基线（仅当尚未跟踪且文件 turn>0）。 */
     ensureBaseline(file: string, turnFromFile: number): void {
       if (!turns.has(file) && turnFromFile > 0) {
+        turns.delete(file)
         turns.set(file, turnFromFile)
         boundMap(turns, MAX_TURN_FILES)
       }

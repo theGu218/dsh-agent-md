@@ -133,7 +133,7 @@ export function createStore(opts: { clock: Clock, memoryDirRaw: unknown, log: Lo
 
   function newId(entries: MemoryEntry[]): string {
     for (let attempt = 0; attempt < 50; attempt++) {
-      const id = randomBytes(2).toString('hex')
+      const id = randomBytes(3).toString('hex')
       if (!entries.some((entry) => entry.id === id)) return id
     }
     return randomBytes(3).toString('hex')

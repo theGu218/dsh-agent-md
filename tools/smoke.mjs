@@ -668,6 +668,25 @@ ok(xcProj.includes('项目共识 w3') && xcProj.includes('偏多'), 'R5：projec
 ok(xcProj.includes('条项目共识未注入'), 'R5：project 超 maxEntries 折叠')
 rmSync(xcDir, { recursive: true, force: true })
 
+
+// ==== v0.10 小清理 R1/R6/R7 ===
+const xdDir = mkdtempSync(join(tmpdir(), 'dsh-md-xd-'))
+const xd = makeHarness({}, xdDir, 'xd')
+let xdR = await xd.call('agentmd_write', { kind: 'task', text: '自述测试', weight: 2, acceptance: '验收' })
+const xdId = idOf(xdR)
+ok(xdId.length === 6, 'R6：新 id 为 6 位 hex')
+xdR = await xd.call('agentmd_update', { id: xdId, done: true, evidence: '我改好了 3 个文件' })
+ok(xdR.ok === false, 'R1：自述+弱信号证据被拒')
+const xdFile = join(xdDir, '.agentmd', 'xd.md')
+let xdRaw = readFileSync(xdFile, 'utf8')
+xdRaw = xdRaw.replace(/(- \[ \] 自述测试 <!--m:[^\n]*-->)/, '$1\n  手写续行保留测试')
+writeFileSync(xdFile, xdRaw)
+xdR = await xd.call('agentmd_forget', { id: xdId })
+ok(xdR.ok === true, 'R7：forget 成功')
+xdR = await xd.call('agentmd_read', {})
+ok(xdR.message.includes('手写续行保留测试'), 'R7：续行保留到 freeText 不随条目删')
+rmSync(xdDir, { recursive: true, force: true })
+
 rmSync(dir, { recursive: true, force: true })
 console.log(failures.length === 0 ? '\n全部通过。' : '\n失败：\n- ' + failures.join('\n- '))
 process.exit(failures.length === 0 ? 0 : 1)

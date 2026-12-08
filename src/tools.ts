@@ -266,7 +266,10 @@ export function createTools(opts: {
           const state = store.readState(file)
           const index = state.entries.findIndex((item) => item.id === id)
           if (index < 0) return { ok: false, message: `没有 id 为 ${id} 的条目。` }
-          const [removed] = state.entries.splice(index, 1)
+          const removed = state.entries[index]
+          // R7：条目下的手写续行保留到 freeText，不随条目一并删除。
+          if (removed.continuation && removed.continuation.length > 0) state.freeText.push(...removed.continuation)
+          state.entries.splice(index, 1)
           store.saveState(file, state)
           return { ok: true, message: `已删除 [${removed.id}]：${clip(removed.text, 60)}` }
         })

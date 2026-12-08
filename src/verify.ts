@@ -61,7 +61,8 @@ export function createVerify(opts: { allowVerify: boolean, verifyAllowlist: stri
       const e = err as { code?: unknown, stderr?: unknown, stdout?: unknown, message?: unknown }
       const code = e.code !== undefined ? e.code : '?'
       const detail = ((e.stderr || e.stdout) || e.message || String(err)).toString().replace(/\s+/g, ' ').trim()
-      return { ok: false, message: `验收命令失败（exit ${code}）：${clip(detail, 300)}。完成被拒绝，请修复后重试。` }
+      const plat = code === 'ENOENT' && process.platform === 'win32' ? '（Windows 上该命令可能不存在，如 wc；请换用可用命令或显式配置）' : ''
+      return { ok: false, message: `验收命令失败（exit ${code}）：${clip(detail, 300)}${plat}。完成被拒绝，请修复后重试。` }
     }
   }
   return { runVerify }

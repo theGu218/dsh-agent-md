@@ -34,6 +34,11 @@ export function checkEvidence(evidence: string): string | undefined {
   }
   if (text.length < 6) return 'evidence 太短，写清"做了什么 → 看到什么"（命令、输出、行数、路径）。'
   const hasSignal = /[0-9]|`|\/|\\|通过|输出|结果|passed|failed|行数|条|项|HTTP|exit|提交|commit/i.test(text)
+  // R1：含"我/已经/大概"的自述口吻且无强可核对信号（命令/exit码/测试计数/路径/哈希）→ 拒绝。
+  const strongSignal = /`[^`]+`|exit\s*(code\s*)?\d|\d+\s*(passed|failed|tests?|行)|[\/\\][\w.\-]+|[0-9a-f]{7,40}|HTTP\s*\d{3}/i.test(text)
+  if (/我|已经|大概/.test(text) && !strongSignal) {
+    return '这是自述口吻且无可核对信号。请写"做了什么 → 看到什么"（命令、exit 码、测试计数、路径或哈希）。'
+  }
   if (!hasSignal) {
     return 'evidence 里没有可核对的东西（数字、命令、路径或输出）。请写"做了什么 → 看到什么"。'
   }
