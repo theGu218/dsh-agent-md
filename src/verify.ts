@@ -6,8 +6,9 @@ import { clip } from './format.js'
 
 const execFileAsync = promisify(execFile)
 
-/** 真实验收命令默认白名单（仅裸命令名，无 shell）。需 allowVerify=true 才启用。 */
-export const DEFAULT_VERIFY_ALLOWLIST = ['npm', 'node', 'git', 'wc']
+/** 真实验收命令默认白名单（仅裸命令名，无 shell）。需 allowVerify=true 才启用。
+ * 默认不含 git/wc：git 可 push --force/reset --hard（破坏性），wc 在 Windows 不存在；如需请显式加入 verifyAllowlist。 */
+export const DEFAULT_VERIFY_ALLOWLIST = ['npm', 'node']
 export const DEFAULT_VERIFY_TIMEOUT = 30000
 
 /** Windows 的 npm 是 .cmd shim，execFile 无 shell 无法启动（ENOENT/EINVAL）。

@@ -641,6 +641,18 @@ xr = await xb.call('agentmd_update', { id: xbTaskId, weight: 3, reason: '影响�
 ok(xr.ok === true, 'N2：合法 weight=3 带 reason 仍可用')
 rmSync(xbDir, { recursive: true, force: true })
 
+
+// ==== v0.9.2 R2 默认白名单收窄 ===
+const xgDir = mkdtempSync(join(tmpdir(), 'dsh-md-xg-'))
+const xg = makeHarness({ allowVerify: true }, xgDir, 'xg')
+let xgr = await xg.call('agentmd_write', { kind: 'task', text: 'git验收', weight: 2, acceptance: 'exit 0' })
+const xgId = idOf(xgr)
+xgr = await xg.call('agentmd_update', { id: xgId, done: true, verify: { command: 'git', args: ['status'] } })
+ok(xgr.ok === false && xgr.message.includes('允许列表'), 'R2：默认白名单不含 git（被拒）')
+xgr = await xg.call('agentmd_update', { id: xgId, done: true, verify: { command: 'wc', args: ['-l', 'x'] } })
+ok(xgr.ok === false, 'R2：默认白名单不含 wc（被拒）')
+rmSync(xgDir, { recursive: true, force: true })
+
 rmSync(dir, { recursive: true, force: true })
 console.log(failures.length === 0 ? '\n全部通过。' : '\n失败：\n- ' + failures.join('\n- '))
 process.exit(failures.length === 0 ? 0 : 1)

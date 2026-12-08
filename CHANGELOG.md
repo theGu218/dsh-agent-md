@@ -2,6 +2,20 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.2] - 2026-12-08
+
+### Added
+
+- **CI**：GitHub Actions（`.github/workflows/ci.yml`），push/PR 在 ubuntu+windows × node22 矩阵自动跑 type check + build + 冒烟测试，防回归。
+
+### Changed
+
+- **R2 安全收窄**：verify 默认白名单从 npm/node/git/wc 收窄为 **npm/node**。git（可 push --force/reset --hard 破坏性）与 wc（Windows 不存在）移出默认，如需请显式加入 verifyAllowlist。
+
+### Tests
+
+- 冒烟 130 → 132：新增 git/wc 默认被拒边界用例。
+
 ## [0.9.1] - 2026-12-08
 
 ### Fixed

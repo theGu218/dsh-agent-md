@@ -156,7 +156,7 @@ D:\my-project\.agentmd\session-12.md
 | `w3Limit` | `5` | 活跃 w3 条目超过此数就在注入里提示重评 |
 | `lockLimit` | `10` | 活跃锁定条目超过此数就在注入里提示请用户重评 |
 | `allowVerify` | `false` | 是否允许真实验收命令（verify）；开启后仅白名单命令可执行 |
-| `verifyAllowlist` | `npm,node,git,wc` | verify 允许的裸命令名白名单（无路径/无 shell） |
+| `verifyAllowlist` | `npm,node` | verify 允许的裸命令名白名单（无路径/无 shell）。默认不含 git/wc（git 可破坏性操作、wc 在 Windows 不存在），如需请显式加入 |
 | `verifyTimeoutMs` | `30000` | verify 命令超时（毫秒） |
 
 ## 卸载
