@@ -12,3 +12,4 @@ CODE_REVIEW.md
 
 # TypeScript 编译产物（发布时构建）
 dist/
+*.lock

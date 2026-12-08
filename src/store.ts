@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { parse, serialize, emptyState } from './format.js'
@@ -20,11 +20,35 @@ type LogFn = (level: string, text: string, err?: unknown) => void
 export function createStore(opts: { clock: Clock, memoryDirRaw: unknown, log: LogFn, maxFileBytes: number }) {
   const { clock, memoryDirRaw, log, maxFileBytes } = opts
   const cache = new Map<string, { mtimeMs: number, size: number, state: MemoryState }>()
-  /** 按文件写互斥：工具调用可能并发交错，读-改-写必须排队，避免丢更新。 */
+  /** 按文件写互斥：进程内 Promise 链 + 跨进程锁文件（S7），读-改-写排队避免丢更新。 */
   const writeLocks = new Map<string, Promise<unknown>>()
+  /** 跨进程_advisory_锁：O_EXCL 创建锁文件，重试退避，陈旧锁（>10s）回收，用完释放。 */
+  async function acquireCrossLock(file: string): Promise<() => void> {
+    const lockPath = file + '.lock'
+    mkdirSync(dirname(lockPath), { recursive: true })
+    const deadline = Date.now() + 5000
+    for (;;) {
+      try {
+        const fd = openSync(lockPath, 'wx')
+        return () => { try { closeSync(fd) } catch { /* ignore */ } try { unlinkSync(lockPath) } catch { /* ignore */ } }
+      } catch (e) {
+        if (errCode(e) !== 'EEXIST') throw e
+        try {
+          const st = statSync(lockPath)
+          if (Date.now() - st.mtimeMs > 10000) { unlinkSync(lockPath); continue }
+        } catch { /* 锁已消失，重试 */ }
+        if (Date.now() > deadline) throw new Error('获取跨进程锁超时（另一进程可能持有）：' + lockPath)
+        await new Promise((r) => setTimeout(r, 50))
+      }
+    }
+  }
   function withFileLock<T>(file: string, fn: () => T): Promise<T> {
+    const guarded = async (): Promise<T> => {
+      const release = await acquireCrossLock(file)
+      try { return await fn() } finally { release() }
+    }
     const prev = writeLocks.get(file) || Promise.resolve()
-    const run = prev.then(fn, fn)
+    const run = prev.then(guarded, guarded)
     const tail = run.then(() => {}, () => {})
     writeLocks.set(file, tail)
     // 锁链结束后若仍是当前尾则删除键，避免 Promise 链无界保留（P3-1）。

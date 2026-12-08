@@ -699,6 +699,22 @@ xdR = await xd.call('agentmd_read', {})
 ok(xdR.message.includes('手写续行保留测试'), 'R7：续行保留到 freeText 不随条目删')
 rmSync(xdDir, { recursive: true, force: true })
 
+
+// ==== v0.10 S7 跨进程锁（并发不丢更新 + 锁清理）====
+const xsDir = mkdtempSync(join(tmpdir(), 'dsh-md-xs-'))
+const xs = makeHarness({}, xsDir, 'xs')
+const xsW1 = await xs.call('agentmd_write', { kind: 'fact', text: '并发A', weight: 2 })
+const xsW2 = await xs.call('agentmd_write', { kind: 'fact', text: '并发B', weight: 2 })
+const xsIdA = idOf(xsW1), xsIdB = idOf(xsW2)
+await Promise.all([
+  xs.call('agentmd_update', { id: xsIdA, text: '并发A改' }),
+  xs.call('agentmd_update', { id: xsIdB, text: '并发B改' }),
+])
+const xsRead = await xs.call('agentmd_read', {})
+ok(xsRead.message.includes('并发A改') && xsRead.message.includes('并发B改'), 'S7：并发写不丢更新')
+ok(!existsSync(join(xsDir, '.agentmd', 'session-xs.md.lock')), 'S7：写后锁文件已清理')
+rmSync(xsDir, { recursive: true, force: true })
+
 rmSync(dir, { recursive: true, force: true })
 console.log(failures.length === 0 ? '\n全部通过。' : '\n失败：\n- ' + failures.join('\n- '))
 process.exit(failures.length === 0 ? 0 : 1)
