@@ -2,6 +2,28 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.10.0] - 2026-12-08
+
+### Changed (BREAKING)
+
+- **N3 会话文件命名**：统一 `session-` 前缀（`session-<id>.md`），消除 project / session-project 碰撞。旧命名文件对**普通 id 自动一次性迁移**；保留名（project / session-project）归属歧义不自动迁移，如有请手动改名。
+
+### Fixed
+
+- **R6**：新 id 改 6 位 hex，降低碰撞与隐式引用误触概率。
+- **R7**：`forget` 保留条目下手写续行到 freeText，不随条目一并删除。
+- **R9**：verify 命令 ENOENT 在 Windows 给平台提示（如 wc 不存在）。
+- **R10**：`clock.ensureBaseline` 用 delete+set 统一 LRU 语义。
+- **R1**：证据含"我/已经/大概"自述口吻且无强可核对信号（命令/exit 码/测试计数/路径/哈希）→ 拒绝。
+
+### Added
+
+- **S7**：`withFileLock` 加跨进程锁文件（O_EXCL + 重试退避 + 陈旧锁 >10s 回收），进程内 + 跨进程双重互斥；project.md 多进程共享不再丢更新。
+
+### Tests
+
+- 冒烟 136 → 146：新增 R1/R6/R7、N3 碰撞/迁移、S7 并发/锁清理用例。
+
 ## [0.9.4] - 2026-12-08
 
 ### Added
