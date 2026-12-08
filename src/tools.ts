@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { existsSync } from 'node:fs'
 import { cloneState, checkEvidence, singleLineProblem, clip } from './format.js'
 import { renderFull } from './render.js'
@@ -25,7 +24,7 @@ export function createTools(opts: {
       required: ['message'],
       additionalProperties: true,
     },
-    render: (_args, value) => [
+    render: (_args: unknown, value: any) => [
       { type: 'text', text: typeof value.message === 'string' ? value.message : '（无输出）' },
     ],
   }
@@ -49,7 +48,7 @@ export function createTools(opts: {
         required: ['kind', 'text', 'weight'],
         additionalProperties: false,
       },
-      async execute(args, exec) {
+      async execute(args: any, exec: any) {
         const input = args !== null && typeof args === 'object' ? args : {}
         // 单行字段校验：换行会破坏记忆文件结构（P1-1）。
         for (const [k, v] of [['text', input.text], ['reason', input.reason], ['acceptance', input.acceptance]]) {
@@ -133,7 +132,7 @@ export function createTools(opts: {
         required: ['id'],
         additionalProperties: false,
       },
-      async execute(args, exec) {
+      async execute(args: any, exec: any) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const id = typeof input.id === 'string' ? input.id.trim().toLowerCase() : ''
         if (id === '') return { ok: false, message: 'id 不能为空。' }
@@ -156,7 +155,7 @@ export function createTools(opts: {
           fingerprint = preEntry.text + '\u0000' + preEntry.acceptance
           const vr = await verify.runVerify(input.verify, cwd)
           if (!vr.ok) return { ok: false, message: vr.message }
-          verifiedEvidence = vr.evidence
+          verifiedEvidence = vr.evidence ?? ''
         }
         return store.withFileLock(file, () => {
           const state = cloneState(store.readState(file))
@@ -257,7 +256,7 @@ export function createTools(opts: {
         required: ['id'],
         additionalProperties: false,
       },
-      async execute(args, exec) {
+      async execute(args: any, exec: any) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const id = typeof input.id === 'string' ? input.id.trim().toLowerCase() : ''
         if (id === '') return { ok: false, message: 'id 不能为空。' }
@@ -278,7 +277,7 @@ export function createTools(opts: {
       description:
         '读取当前会话 agent.md 的全部条目（注入内容可能被截断或降权折叠，需要看全文、理由、锁定与引用记录时用它）。',
       parameters: { type: 'object', properties: { scope: { type: 'string', enum: ['session', 'project'], description: '记忆层：session（默认）或 project（跨会话项目共识）' } }, additionalProperties: false },
-      async execute(args, exec) {
+      async execute(args: any, exec: any) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const { cwd, file } = host.toolContext(exec, input.scope)
         if (cwd === '') return { ok: false, message: '拿不到当前会话的工作目录。' }
@@ -302,10 +301,10 @@ export function createTools(opts: {
         required: ['ids'],
         additionalProperties: false,
       },
-      async execute(args, exec) {
+      async execute(args: any, exec: any) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const ids = Array.isArray(input.ids)
-          ? input.ids.map((x) => (typeof x === 'string' ? x.trim().toLowerCase() : '')).filter((x) => x !== '')
+          ? input.ids.map((x: unknown) => (typeof x === 'string' ? x.trim().toLowerCase() : '')).filter((x: string) => x !== '')
           : []
         if (ids.length === 0) return { ok: false, message: 'ids 不能为空，传本轮用到的条目 id。' }
         const { cwd, file } = host.toolContext(exec, input.scope)
