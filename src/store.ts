@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'

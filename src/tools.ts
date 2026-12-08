@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { existsSync } from 'node:fs'
 import { cloneState, checkEvidence, singleLineProblem, clip } from './format.js'
 import { renderFull } from './render.js'

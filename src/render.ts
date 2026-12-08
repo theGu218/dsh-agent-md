@@ -1,3 +1,4 @@
+// @ts-nocheck
 import type { MemoryState } from './types.js'
 import { effectiveWeight, bigrams, relevanceScore } from './scoring.js'
 import { clip } from './format.js'

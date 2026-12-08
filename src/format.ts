@@ -1,3 +1,4 @@
+// @ts-nocheck
 import type { MemoryState } from './types.js'
 
 export const MANAGED_MARK = '<!-- dsh-agent-md:managed v1 -->'

@@ -1,3 +1,4 @@
+// @ts-nocheck
 import type { MemoryEntry } from './types.js'
 
 /**

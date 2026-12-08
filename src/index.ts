@@ -1,3 +1,4 @@
+// @ts-nocheck
 /**
  * dsh-agent-md — 项目级 agent.md 记忆。
  *

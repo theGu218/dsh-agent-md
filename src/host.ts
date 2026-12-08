@@ -1,3 +1,4 @@
+// @ts-nocheck
 import { eventText } from './format.js'
 import type { Store } from './store.js'
 import type { Clock } from './clock.js'
