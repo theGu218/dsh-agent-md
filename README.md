@@ -158,6 +158,8 @@ D:\my-project\.agentmd\session-12.md
 | `allowVerify` | `false` | 是否允许真实验收命令（verify）；开启后仅白名单命令可执行 |
 | `verifyAllowlist` | `npm,node` | verify 允许的裸命令名白名单（无路径/无 shell）。默认不含 git/wc（git 可破坏性操作、wc 在 Windows 不存在），如需请显式加入 |
 | `verifyTimeoutMs` | `30000` | verify 命令超时（毫秒） |
+| `maxEntries` | `60` | 注入条目数安全阀：超出按权重/最近引用保留，其余折叠计数（会话层与项目层各自生效） |
+| `maxFileBytes` | `262144` | 记忆文件体积安全阀（字节）：超限限频告警提示归档/清理，不自动删 |
 
 ## 卸载
 

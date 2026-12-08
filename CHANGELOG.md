@@ -2,6 +2,17 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.4] - 2026-12-08
+
+### Added
+
+- **R4 成本阀**：新增 `maxEntries`（默认 60）注入条目数安全阀——超出按（有效权重,最近引用）优先保留，其余折叠为计数行；新增 `maxFileBytes`（默认 256KB）文件体积安全阀，超限限频告警提示归档/清理（不自动删，避免丢记忆）。
+- **R5 项目层治理**：`renderProject` 接入 w3/锁定稀缺提示 + `maxEntries` 条目上限，project.md 不再单调全量注入。
+
+### Tests
+
+- 冒烟 132 → 136：新增 maxEntries 折叠/计数、project 稀缺/上限用例。
+
 ## [0.9.3] - 2026-12-08
 
 ### Changed
