@@ -65,8 +65,9 @@ dsh plugin --profile desktop add @thegu218/dsh-agent-md
 **方式二：从本地目录安装**
 
 1. 拿到本仓库目录（clone 或下载）。
-2. 在 DSH 里让它安装这个目录：把目录的绝对路径告诉 agent，用插件管理器的"安装 bundle"指向该目录即可。
-3. 安装完成后插件即生效；如果提示需要重启，就重启一次 DSH。
+2. **先构建**：`npm install && npm run build`（v0.9.0 起入口是编译产物 `dist/index.js`，不构建会加载失败）。
+3. 在 DSH 里让它安装这个目录：把目录的绝对路径告诉 agent，用插件管理器的"安装 bundle"指向该目录即可。
+4. 安装完成后插件即生效；如果提示需要重启，就重启一次 DSH。
 
 > 本插件以 scoped 包名 `@thegu218/dsh-agent-md` 发布。
 

@@ -2,6 +2,26 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.1] - 2026-12-08
+
+### Fixed
+
+- **N1 fact.done 不持久化**：fact 条目没有"完成"概念，update 对 fact 标 done=true 直接拒绝（约束被推翻用 archive/forget）。修复"工具说完成了、文件里却没有"的不一致。
+- **N2 update weight 静默钳制**：update 的 weight 改为与 write 一致的严格校验（必须 1–3 整数），不再用 clampWeight 把 2.7/"abc"/null 静默钳成 w3/w1（杜绝"默认 3"回潮）。
+
+### Added
+
+- **往返属性测试**：parse(serialize(state)) 遍历 kind×done×archived×lock 12 组合，断言全字段不变——补上"只测工具返回、不测落盘读回"的方法论盲区。
+- **边界测试**：fact 标 done 被拒；update 非法 weight（2.7/abc/null/0/99/-5/{}）全被拒。
+
+### Changed
+
+- **E2 部署文档**：README「本地目录安装」补 `npm install && npm run build` 步骤（v0.9.0 入口为 dist，不构建会加载失败）。
+
+### Tests
+
+- 冒烟 126 → 130 项。
+
 ## [0.9.0] - 2026-12-07
 
 ### Changed
