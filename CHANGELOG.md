@@ -2,6 +2,16 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.3] - 2026-12-08
+
+### Changed
+
+- **TS strict 全模块完成**：开启 `strict:true` + `noImplicitAny`，逐模块类型化（format/scoring/render/store/verify/host/tools/index），移除全部 `@ts-nocheck`。类型层不再形同虚设：`npm run check` 现在真有检查力，能在编译期拦字段丢失/隐式 any。宿主私有接口（ctx/agent）用宽松形状或显式 any 描述（DSH 未公开类型）。
+
+### Tests
+
+- 132 项冒烟全程绿；CI 矩阵（ubuntu+windows）验证。
+
 ## [0.9.2] - 2026-12-08
 
 ### Added
