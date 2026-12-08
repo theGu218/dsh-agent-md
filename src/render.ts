@@ -2,7 +2,7 @@ import type { MemoryEntry, MemoryState } from './types.js'
 import { effectiveWeight, bigrams, relevanceScore } from './scoring.js'
 import { clip } from './format.js'
 
-export function renderInjection(state: MemoryState, file: string, maxChars: number, turn: number, decayTurns: number, w3Limit: number, lockLimit: number, ctxText: string): string {
+export function renderInjection(state: MemoryState, file: string, maxChars: number, turn: number, decayTurns: number, w3Limit: number, lockLimit: number, ctxText: string, maxEntries: number): string {
   const active = state.entries.filter((entry) => !entry.archived)
   const archivedCount = state.entries.length - active.length
   const eff = (entry: MemoryEntry) => effectiveWeight(entry, turn, decayTurns)
@@ -13,9 +13,17 @@ export function renderInjection(state: MemoryState, file: string, maxChars: numb
     for (const entry of active) if (relevanceScore(entry.text, ctxGrams) >= 0.35) hotSet.add(entry.id)
   }
   const hot = (entry: MemoryEntry) => hotSet.has(entry.id)
-  const pending = active.filter((entry) => entry.kind === 'task' && !entry.done)
-  const done = active.filter((entry) => entry.kind === 'task' && entry.done)
-  const facts = active.filter((entry) => entry.kind === 'fact')
+  // R4：条目数安全阀——超 maxEntries 按（权重,最近引用）优先保留，其余折叠计数。
+  let shown = active
+  let entryFold = 0
+  if (maxEntries > 0 && active.length > maxEntries) {
+    const prio = [...active].sort((a, b) => eff(b) - eff(a) || (b.lastUsed || 0) - (a.lastUsed || 0))
+    shown = prio.slice(0, maxEntries)
+    entryFold = active.length - maxEntries
+  }
+  const pending = shown.filter((entry) => entry.kind === 'task' && !entry.done)
+  const done = shown.filter((entry) => entry.kind === 'task' && entry.done)
+  const facts = shown.filter((entry) => entry.kind === 'fact')
   pending.sort((a, b) => eff(b) - eff(a) || (hot(b) ? 1 : 0) - (hot(a) ? 1 : 0))
   facts.sort((a, b) => eff(b) - eff(a) || (hot(b) ? 1 : 0) - (hot(a) ? 1 : 0))
   const mark = (entry: MemoryEntry) => (entry.lock ? ' 🔒' : '') + (eff(entry) < entry.weight ? ' ↓' : '') + (hot(entry) ? ' 🎯' : '')
@@ -79,6 +87,9 @@ export function renderInjection(state: MemoryState, file: string, maxChars: numb
     if (archivedCount > 0) {
       body.push(`### 已归档 ${archivedCount} 条（不注入；用 agentmd_read 可查，agentmd_update archive=false 可恢复）`, '')
     }
+    if (entryFold > 0) {
+      body.push(`### 另有 ${entryFold} 条超出 maxEntries 未注入（agentmd_read 看全文；建议归档过时条目）`, '')
+    }
     if (body.length === 0) {
       body.push('（当前会话的记忆为空；遇到重要内容时用 `agentmd_write` 记录。）', '')
     }
@@ -132,14 +143,21 @@ export function renderFull(state: MemoryState, file: string, turn: number, decay
 }
 
 /** 项目共识层渲染：跨会话共享的事实/约束/决定，排在会话记忆之前。事实不降档。 */
-export function renderProject(state: MemoryState): string {
+export function renderProject(state: MemoryState, w3Limit: number, lockLimit: number, maxEntries: number): string {
   const facts = state.entries.filter((entry) => !entry.archived && entry.kind === 'fact')
   if (facts.length === 0) return ''
   facts.sort((a, b) => b.weight - a.weight)
   const lines = ['### 项目共识（跨会话共享 · project.md）']
-  for (const entry of facts) {
+  // R5：项目层接入稀缺提示 + 条目上限，不再单调全量注入。
+  const w3 = facts.filter((e) => e.weight === 3).length
+  const lk = facts.filter((e) => e.lock).length
+  if (w3 > w3Limit) lines.push(`⚠ 项目共识 w3 ${w3} 条偏多：重评是否都影响正确性`, '')
+  if (lk > lockLimit) lines.push(`⚠ 项目共识锁定 ${lk} 条偏多：锁应留给用户锚点`, '')
+  const shown = maxEntries > 0 && facts.length > maxEntries ? facts.slice(0, maxEntries) : facts
+  for (const entry of shown) {
     lines.push(`- [${entry.id}] ${clip(entry.text, 160)}${entry.lock ? ' 🔒' : ''}`)
   }
+  if (shown.length < facts.length) lines.push(`- …还有 ${facts.length - shown.length} 条项目共识未注入（agentmd_read 看全文）`)
   lines.push('')
   return lines.join('\n')
 }

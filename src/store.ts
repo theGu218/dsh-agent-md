@@ -17,8 +17,8 @@ function errCode(e: unknown): string | undefined {
 type LogFn = (level: string, text: string, err?: unknown) => void
 
 /** 存储层：缓存读、原子写、按文件写互斥、路径解析。轮次经 clock 单一所有者。 */
-export function createStore(opts: { clock: Clock, memoryDirRaw: unknown, log: LogFn }) {
-  const { clock, memoryDirRaw, log } = opts
+export function createStore(opts: { clock: Clock, memoryDirRaw: unknown, log: LogFn, maxFileBytes: number }) {
+  const { clock, memoryDirRaw, log, maxFileBytes } = opts
   const cache = new Map<string, { mtimeMs: number, size: number, state: MemoryState }>()
   /** 按文件写互斥：工具调用可能并发交错，读-改-写必须排队，避免丢更新。 */
   const writeLocks = new Map<string, Promise<unknown>>()
@@ -113,6 +113,14 @@ export function createStore(opts: { clock: Clock, memoryDirRaw: unknown, log: Lo
   function saveState(file: string, state: MemoryState): void {
     state.turn = Math.max(state.turn || 0, clock.currentTurn(file))
     const text = serialize(state)
+    // R4：文件体积安全阀——超限限频告警（不自动删，避免丢记忆），提示归档/清理。
+    if (maxFileBytes > 0 && Buffer.byteLength(text, 'utf8') > maxFileBytes) {
+      const now = Date.now()
+      if (now - (ioWarned.get(file + '#size') || 0) >= 30000) {
+        ioWarned.set(file + '#size', now)
+        log('warn', 'dsh-agent-md: 记忆文件超过 maxFileBytes（' + maxFileBytes + ' 字节），建议归档/清理过时条目：' + file)
+      }
+    }
     try {
       mkdirSync(dirname(file), { recursive: true })
       const tmp = file + '.' + randomBytes(4).toString('hex') + '.tmp'

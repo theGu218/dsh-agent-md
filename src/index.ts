@@ -38,6 +38,10 @@ const DEFAULT_DECAY_TURNS = 12
 const DEFAULT_W3_LIMIT = 5
 /** 锁定条目超过此数就在注入里提示重评（锁应留给用户锚点）。 */
 const DEFAULT_LOCK_LIMIT = 10
+/** R4：注入条目数安全阀（超出折叠计数）。 */
+const DEFAULT_MAX_ENTRIES = 60
+/** R4：记忆文件体积安全阀（超限告警，不自动删）。 */
+const DEFAULT_MAX_FILE_BYTES = 262144
 export function apply(ctx: any, config: unknown) {
   const cfg = (config !== null && typeof config === 'object' ? config : {}) as Record<string, any>
   const positive = (value: any, fallback: number): number =>
@@ -46,6 +50,8 @@ export function apply(ctx: any, config: unknown) {
   const decayTurns = positive(cfg.decayTurns, DEFAULT_DECAY_TURNS)
   const w3Limit = positive(cfg.w3Limit, DEFAULT_W3_LIMIT)
   const lockLimit = positive(cfg.lockLimit, DEFAULT_LOCK_LIMIT)
+  const maxEntries = positive(cfg.maxEntries, DEFAULT_MAX_ENTRIES)
+  const maxFileBytes = positive(cfg.maxFileBytes, DEFAULT_MAX_FILE_BYTES)
   // 真实验收命令：默认关闭；开启后仅允许白名单里的裸命令，execFile 无 shell、带超时。
   const allowVerify = cfg.allowVerify === true
   const verifyAllowlist =
@@ -56,7 +62,7 @@ export function apply(ctx: any, config: unknown) {
 
   const installed = new Map<any, any>()
   const clock = createClock()
-  const store = createStore({ clock, memoryDirRaw: cfg.memoryDir, log })
+  const store = createStore({ clock, memoryDirRaw: cfg.memoryDir, log, maxFileBytes })
   const verify = createVerify({ allowVerify, verifyAllowlist, verifyTimeout, maxEvidence: MAX_EVIDENCE })
   const host = createHost({ ctx, store, clock, log })
   const { TOOL_OUTPUT, DEFINITIONS } = createTools({ store, clock, host, verify, decayTurns, limits: { MAX_TEXT, MAX_ACCEPTANCE, MAX_EVIDENCE, MAX_REASON } })
@@ -110,10 +116,10 @@ export function apply(ctx: any, config: unknown) {
       if (!host.isSubagent(agent)) clock.bump(file)
       const ctxText = host.recentContext(agent)
       host.implicitTouch(state, file, ctxText)
-      const projectBlock = renderProject(store.readState(store.projectFile(cwd)))
+      const projectBlock = renderProject(store.readState(store.projectFile(cwd)), w3Limit, lockLimit, maxEntries)
       const sepLen = projectBlock === '' ? 0 : 1
       const sessionBudget = maxChars > 0 ? Math.max(1, maxChars - projectBlock.length - sepLen) : 0
-      const sessionText = renderInjection(state, file, sessionBudget, clock.currentTurn(file), decayTurns, w3Limit, lockLimit, ctxText)
+      const sessionText = renderInjection(state, file, sessionBudget, clock.currentTurn(file), decayTurns, w3Limit, lockLimit, ctxText, maxEntries)
       let text = projectBlock === '' ? sessionText : projectBlock + '\n' + sessionText
       // 全局预算：最终注入（项目块+会话块）不得超过 maxPromptChars。
       if (maxChars > 0 && text.length > maxChars) {

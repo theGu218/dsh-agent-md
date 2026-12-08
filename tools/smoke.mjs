@@ -653,6 +653,21 @@ xgr = await xg.call('agentmd_update', { id: xgId, done: true, verify: { command:
 ok(xgr.ok === false, 'R2：默认白名单不含 wc（被拒）')
 rmSync(xgDir, { recursive: true, force: true })
 
+
+// ==== v0.9.4 R4/R5 成本阀 ===
+const xcDir = mkdtempSync(join(tmpdir(), 'dsh-md-xc-'))
+const xc = makeHarness({ maxEntries: 3 }, xcDir, 'xc')
+for (let i = 0; i < 5; i++) await xc.call('agentmd_write', { kind: 'fact', text: '成本阀事实' + i, weight: 2 })
+const xcText = xc.mem()
+ok(xcText.includes('超出 maxEntries'), 'R4：超 maxEntries 折叠计数')
+const xcFactLines = xcText.split('\n').filter(l => l.includes('成本阀事实')).length
+ok(xcFactLines <= 3, 'R4：注入条目数受 maxEntries 限制（' + xcFactLines + '）')
+for (let i = 0; i < 6; i++) await xc.call('agentmd_write', { kind: 'fact', text: '项目w3共识' + i, weight: 3, reason: '影响正确性且不可重查', scope: 'project' })
+const xcProj = xc.mem()
+ok(xcProj.includes('项目共识 w3') && xcProj.includes('偏多'), 'R5：project w3 稀缺提示')
+ok(xcProj.includes('条项目共识未注入'), 'R5：project 超 maxEntries 折叠')
+rmSync(xcDir, { recursive: true, force: true })
+
 rmSync(dir, { recursive: true, force: true })
 console.log(failures.length === 0 ? '\n全部通过。' : '\n失败：\n- ' + failures.join('\n- '))
 process.exit(failures.length === 0 ? 0 : 1)
