@@ -1,4 +1,3 @@
-// @ts-nocheck
 /**
  * dsh-agent-md — 项目级 agent.md 记忆。
  *
@@ -39,9 +38,9 @@ const DEFAULT_DECAY_TURNS = 12
 const DEFAULT_W3_LIMIT = 5
 /** 锁定条目超过此数就在注入里提示重评（锁应留给用户锚点）。 */
 const DEFAULT_LOCK_LIMIT = 10
-export function apply(ctx, config) {
-  const cfg = config !== null && typeof config === 'object' ? config : {}
-  const positive = (value, fallback) =>
+export function apply(ctx: any, config: unknown) {
+  const cfg = (config !== null && typeof config === 'object' ? config : {}) as Record<string, any>
+  const positive = (value: any, fallback: number): number =>
     Number.isFinite(value) && value > 0 ? Math.round(value) : fallback
   const maxChars = positive(cfg.maxPromptChars, DEFAULT_MAX_CHARS)
   const decayTurns = positive(cfg.decayTurns, DEFAULT_DECAY_TURNS)
@@ -51,11 +50,11 @@ export function apply(ctx, config) {
   const allowVerify = cfg.allowVerify === true
   const verifyAllowlist =
     Array.isArray(cfg.verifyAllowlist) && cfg.verifyAllowlist.length > 0
-      ? cfg.verifyAllowlist.map((x) => String(x))
+      ? cfg.verifyAllowlist.map((x: unknown) => String(x))
       : DEFAULT_VERIFY_ALLOWLIST
   const verifyTimeout = positive(cfg.verifyTimeoutMs, DEFAULT_VERIFY_TIMEOUT)
 
-  const installed = new Map()
+  const installed = new Map<any, any>()
   const clock = createClock()
   const store = createStore({ clock, memoryDirRaw: cfg.memoryDir, log })
   const verify = createVerify({ allowVerify, verifyAllowlist, verifyTimeout, maxEvidence: MAX_EVIDENCE })
@@ -63,11 +62,11 @@ export function apply(ctx, config) {
   const { TOOL_OUTPUT, DEFINITIONS } = createTools({ store, clock, host, verify, decayTurns, limits: { MAX_TEXT, MAX_ACCEPTANCE, MAX_EVIDENCE, MAX_REASON } })
 
 
-  function log(level, text, err?) {
+  function log(level: string, text: string, err?: unknown): void {
     try {
       const logger = ctx.logger
       if (logger === undefined || typeof logger[level] !== 'function') return
-      logger[level](err === undefined ? text : text + '：' + String(err && err.message ? err.message : err))
+      logger[level](err === undefined ? text : text + '：' + String((err as { message?: unknown })?.message ?? err))
     } catch {
       /* 日志不能反过来打断调用方 */
     }
@@ -80,7 +79,7 @@ export function apply(ctx, config) {
 
 
 
-  ctx.inject(['tools'], (toolsCtx) => {
+  ctx.inject(['tools'], (toolsCtx: any) => {
     const tools = toolsCtx.get('tools')
     if (tools === undefined || typeof tools.register !== 'function') return
     for (const definition of DEFINITIONS) {
@@ -100,7 +99,7 @@ export function apply(ctx, config) {
 
   // ---- 系统提示注入（按 agent，跟随其工作目录） ---------------------------
 
-  function sectionFor(agent) {
+  function sectionFor(agent: any): string {
     const cwd = host.cwdOf(agent)
     if (cwd === '') return ''
     const file = store.memoryFile(cwd, host.sessionKey(agent))
@@ -130,12 +129,12 @@ export function apply(ctx, config) {
     }
   }
 
-  function disarm(disposer) {
+  function disarm(disposer: any): void {
     if (typeof disposer === 'function') disposer()
     else if (disposer !== null && typeof disposer === 'object' && typeof disposer.dispose === 'function') disposer.dispose()
   }
 
-  function install(agent) {
+  function install(agent: any): void {
     if (agent === undefined || agent === null || installed.has(agent.id)) return
     const agentCtx = agent.ctx
     if (agentCtx === undefined || typeof agentCtx.effect !== 'function' || typeof agentCtx.get !== 'function') return
@@ -156,23 +155,23 @@ export function apply(ctx, config) {
     installed.set(agent.id, disposer)
   }
 
-  function uninstall(agent) {
+  function uninstall(agent: any): void {
     if (agent === undefined || agent === null) return
     const disposer = installed.get(agent.id)
     installed.delete(agent.id)
     if (disposer !== undefined) disarm(disposer)
   }
 
-  ctx.on('agent/created', (payload) => {
+  ctx.on('agent/created', (payload: any) => {
     install(payload === undefined || payload === null ? undefined : payload.agent)
   })
-  ctx.on('agent/disposed', (payload) => {
+  ctx.on('agent/disposed', (payload: any) => {
     uninstall(payload === undefined || payload === null ? undefined : payload.agent)
   })
 
   // 插件加载时可能已经有 live agent（本会话就是）；systemPrompt 也可能晚于本插件
   // 出现，所以两处都补装，install 自身幂等。
-  ctx.inject(['systemPrompt'], (promptCtx) => {
+  ctx.inject(['systemPrompt'], (promptCtx: any) => {
     const agents = promptCtx.get('agents')
     if (agents !== undefined && typeof agents.list === 'function') {
       for (const agent of agents.list()) install(agent)
