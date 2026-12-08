@@ -1,30 +1,29 @@
-// @ts-nocheck
-import type { MemoryState } from './types.js'
+import type { MemoryEntry, MemoryState } from './types.js'
 import { effectiveWeight, bigrams, relevanceScore } from './scoring.js'
 import { clip } from './format.js'
 
-export function renderInjection(state, file, maxChars, turn, decayTurns, w3Limit, lockLimit, ctxText) {
+export function renderInjection(state: MemoryState, file: string, maxChars: number, turn: number, decayTurns: number, w3Limit: number, lockLimit: number, ctxText: string): string {
   const active = state.entries.filter((entry) => !entry.archived)
   const archivedCount = state.entries.length - active.length
-  const eff = (entry) => effectiveWeight(entry, turn, decayTurns)
+  const eff = (entry: MemoryEntry) => effectiveWeight(entry, turn, decayTurns)
   // 相关度：与当前对话二元组重叠 ≥0.35 标 🎯，同权重时排前（权重仍优先）。
   const ctxGrams = typeof ctxText === 'string' && ctxText !== '' ? bigrams(ctxText) : null
-  const hotSet = new Set()
+  const hotSet = new Set<string>()
   if (ctxGrams !== null) {
     for (const entry of active) if (relevanceScore(entry.text, ctxGrams) >= 0.35) hotSet.add(entry.id)
   }
-  const hot = (entry) => hotSet.has(entry.id)
+  const hot = (entry: MemoryEntry) => hotSet.has(entry.id)
   const pending = active.filter((entry) => entry.kind === 'task' && !entry.done)
   const done = active.filter((entry) => entry.kind === 'task' && entry.done)
   const facts = active.filter((entry) => entry.kind === 'fact')
   pending.sort((a, b) => eff(b) - eff(a) || (hot(b) ? 1 : 0) - (hot(a) ? 1 : 0))
   facts.sort((a, b) => eff(b) - eff(a) || (hot(b) ? 1 : 0) - (hot(a) ? 1 : 0))
-  const mark = (entry) => (entry.lock ? ' 🔒' : '') + (eff(entry) < entry.weight ? ' ↓' : '') + (hot(entry) ? ' 🎯' : '')
+  const mark = (entry: MemoryEntry) => (entry.lock ? ' 🔒' : '') + (eff(entry) < entry.weight ? ' ↓' : '') + (hot(entry) ? ' 🎯' : '')
   const w3count = active.filter((entry) => entry.weight === 3).length
   const lockCount = active.filter((entry) => entry.lock).length
   // 智能截断：超限时按有效档位逐级折叠（0 全量 → 1 折低档 → 2 压中档 → 3 压高档），
   // 而不是盲目砍尾巴——高权重约束最后才被牺牲。
-  const build = (level) => {
+  const build = (level: number) => {
     const body = []
     if (w3count > w3Limit) {
       body.push(`⚠ w3 条目 ${w3count} 条偏多：重评是否都影响正确性，次要的降权`, '')
@@ -95,11 +94,11 @@ export function renderInjection(state, file, maxChars, turn, decayTurns, w3Limit
   return maxChars > suffix.length ? body.slice(0, maxChars - suffix.length) + suffix : body.slice(0, maxChars)
 }
 
-export function renderFull(state, file, turn, decayTurns) {
+export function renderFull(state: MemoryState, file: string, turn: number, decayTurns: number): string {
   const out = [`路径：${file}`, '']
   const active = state.entries.filter((entry) => !entry.archived)
   const archived = state.entries.filter((entry) => entry.archived)
-  const describe = (entry) => {
+  const describe = (entry: MemoryEntry) => {
     const w = effectiveWeight(entry, turn, decayTurns)
     const effStr = w !== entry.weight ? `→有效${w}` : ''
     out.push(
@@ -133,7 +132,7 @@ export function renderFull(state, file, turn, decayTurns) {
 }
 
 /** 项目共识层渲染：跨会话共享的事实/约束/决定，排在会话记忆之前。事实不降档。 */
-export function renderProject(state) {
+export function renderProject(state: MemoryState): string {
   const facts = state.entries.filter((entry) => !entry.archived && entry.kind === 'fact')
   if (facts.length === 0) return ''
   facts.sort((a, b) => b.weight - a.weight)
