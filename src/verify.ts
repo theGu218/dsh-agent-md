@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
@@ -14,7 +13,7 @@ export const DEFAULT_VERIFY_TIMEOUT = 30000
 
 /** Windows 的 npm 是 .cmd shim，execFile 无 shell 无法启动（ENOENT/EINVAL）。
  * 解析 npm-cli.js 用当前 Node 可执行文件直接跑，保持无 shell；其余命令（.exe）原样启动。 */
-function resolveVerifySpawn(command, args) {
+function resolveVerifySpawn(command: string, args: string[]): { file: string, args: string[] } | null {
   if (command === 'npm') {
     const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
     if (existsSync(npmCli)) return { file: process.execPath, args: [npmCli, ...args] }
@@ -27,11 +26,11 @@ function resolveVerifySpawn(command, args) {
 export function createVerify(opts: { allowVerify: boolean, verifyAllowlist: string[], verifyTimeout: number, maxEvidence: number }) {
   const { allowVerify, verifyAllowlist, verifyTimeout, maxEvidence } = opts
   /** 真实验收命令：仅 allowVerify 开启时执行；裸命令名 + 白名单 + execFile（无 shell）+ 超时。 */
-  async function runVerify(verify, cwd) {
+  async function runVerify(verify: unknown, cwd: string): Promise<{ ok: boolean, message?: string, evidence?: string }> {
     if (!allowVerify) {
       return { ok: false, message: '真实验收命令未启用（配置 allowVerify=true 才可用）。当前请用可核对的 evidence 文本标完成。' }
     }
-    const v = verify !== null && typeof verify === 'object' ? verify : {}
+    const v = (verify !== null && typeof verify === 'object' ? verify : {}) as { command?: unknown, args?: unknown }
     const command = typeof v.command === 'string' ? v.command.trim() : ''
     if (command === '' || /[\s/\\]/.test(command)) {
       return { ok: false, message: 'verify.command 必须是白名单里的裸命令名（如 npm/node/git），不能带路径、空格或 shell 语法。' }
@@ -59,8 +58,9 @@ export function createVerify(opts: { allowVerify: boolean, verifyAllowlist: stri
       const evidence = clip('验证命令 ' + command + (args.length > 0 ? ' ' + args.join(' ') : '') + ' → exit 0' + (out !== '' ? ' | ' + out : ''), maxEvidence)
       return { ok: true, evidence }
     } catch (err) {
-      const code = err && err.code !== undefined ? err.code : '?'
-      const detail = ((err && (err.stderr || err.stdout)) || (err && err.message) || String(err)).toString().replace(/\s+/g, ' ').trim()
+      const e = err as { code?: unknown, stderr?: unknown, stdout?: unknown, message?: unknown }
+      const code = e.code !== undefined ? e.code : '?'
+      const detail = ((e.stderr || e.stdout) || e.message || String(err)).toString().replace(/\s+/g, ' ').trim()
       return { ok: false, message: `验收命令失败（exit ${code}）：${clip(detail, 300)}。完成被拒绝，请修复后重试。` }
     }
   }
