@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { cloneState, clampWeight, checkEvidence, singleLineProblem, clip } from './format.js'
+import { cloneState, checkEvidence, singleLineProblem, clip } from './format.js'
 import { renderFull } from './render.js'
 import type { Store } from './store.js'
 import type { Clock } from './clock.js'
@@ -199,13 +199,19 @@ export function createTools(opts: {
           }
           if (evidence !== '') entry.evidence = evidence
           if (input.weight !== undefined) {
-            const nw = clampWeight(input.weight)
+            if (!Number.isInteger(input.weight) || input.weight < 1 || input.weight > 3) {
+              return { ok: false, message: 'weight 必须是 1–3 的整数（与 write 一致，不再静默钳制）。' }
+            }
+            const nw = input.weight
             if (entry.lock && nw < entry.weight) {
               return { ok: false, message: `已锁定条目只能升权不能降权（当前 w${entry.weight}）。确需降权请用户手动编辑文件移除 lock。` }
             }
             entry.weight = nw
           }
           if (typeof input.done === 'boolean' && input.done) {
+            if (entry.kind === 'fact') {
+              return { ok: false, message: 'fact 条目没有"完成"概念（约束长期有效）；被推翻请用 archive=true 归档或 forget 删除。' }
+            }
             const problem = checkEvidence(entry.evidence)
             if (problem !== undefined) return { ok: false, message: problem }
             entry.done = true

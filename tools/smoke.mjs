@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply, name } from '../dist/index.js'
+import { parse, serialize } from '../dist/format.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'dsh-agent-md-'))
 const failures = []
@@ -205,7 +206,10 @@ result = await call('agentmd_update', { id: w3Id, weight: 1 }, agentA)
 ok(result.ok === false && result.message.includes('只能升权'), '锁定条目降权被拒绝')
 result = await call('agentmd_update', { id: w3Id, weight: 3 }, agentA)
 ok(result.ok === true, '锁定条目维持/升权允许')
-result = await call('agentmd_update', { id: w3Id, done: true, evidence: 'npm test → 37 passed' }, agentA)
+// N1 后 fact 不能标 done；用锁定 task 验证"done 不自动降权"
+result = await call('agentmd_write', { kind: 'task', text: '锁定完成任务', weight: 3, reason: '影响正确性且不可重查', acceptance: 'npm test 通过', lock: true }, agentA)
+const lockTaskId = idOf(result)
+result = await call('agentmd_update', { id: lockTaskId, done: true, evidence: 'npm test → 37 passed' }, agentA)
 ok(result.ok === true && result.message.includes('权重 3'), '锁定条目 done 不自动降权')
 result = await call('agentmd_update', { id: w3Id, lock: false }, agentA)
 ok(result.ok === false && result.message.includes('手动编辑'), '工具拒绝模型自行解锁')
@@ -582,6 +586,61 @@ await x3b.call('agentmd_write', { kind: 'fact', text: '重启后续写', weight:
 const x3t2 = Number(/dsh-agent-md:turn\s+(\d+)/.exec(readFileSync(join(x3Dir, '.agentmd', 'x3a.md'), 'utf8'))[1])
 ok(x3t2 > x3t1, '重启后 turn 续增不回退（' + x3t1 + '→' + x3t2 + '）')
 rmSync(x3Dir, { recursive: true, force: true })
+
+// ==== v0.9.1 往返属性测试（parse∘serialize 字段不变，补方法论盲区）====
+{
+  const combos = []
+  for (const kind of ['fact', 'task'])
+    for (const done of [false, true])
+      for (const archived of [false, true])
+        for (const lock of [false, true]) {
+          if (kind === 'fact' && done) continue
+          combos.push({ kind, done, archived, lock })
+        }
+  let allOk = true
+  const bad = []
+  for (const c of combos) {
+    const entry = {
+      id: 'ab12', kind: c.kind, text: '测试条目正文', weight: 2,
+      done: c.done, archived: c.archived,
+      acceptance: c.kind === 'task' ? '验收标准' : '',
+      evidence: c.done ? 'npm test → 1 passed' : '',
+      reason: '', lock: c.lock, uses: 3, lastUsed: 5,
+      continuation: ['  这是续行'],
+    }
+    const state = { entries: [entry], freeText: ['手写笔记一行'], turn: 7 }
+    const back = parse(serialize(state))
+    const e = back.entries[0]
+    const fieldsOk = e && e.id === entry.id && e.kind === entry.kind && e.text === entry.text
+      && e.weight === entry.weight && e.done === entry.done && e.archived === entry.archived
+      && e.lock === entry.lock && e.acceptance === entry.acceptance && e.evidence === entry.evidence
+      && e.uses === entry.uses && e.lastUsed === entry.lastUsed
+      && JSON.stringify(e.continuation) === JSON.stringify(entry.continuation)
+      && back.turn === 7 && back.freeText.includes('手写笔记一行')
+    if (!fieldsOk) { allOk = false; bad.push(JSON.stringify(c)) }
+  }
+  ok(allOk, 'parse(serialize) 往返：' + combos.length + ' 组合字段全不变' + (bad.length ? '（失败:' + bad.join(',') + '）' : ''))
+}
+
+// ==== v0.9.1 边界测试（N1 fact 拒 done / N2 weight 严格）====
+const xbDir = mkdtempSync(join(tmpdir(), 'dsh-md-xb-'))
+const xb = makeHarness({}, xbDir, 'xb')
+let xr = await xb.call('agentmd_write', { kind: 'fact', text: '边界fact', weight: 2 })
+const xbFactId = idOf(xr)
+xr = await xb.call('agentmd_update', { id: xbFactId, done: true, evidence: 'npm test → 1 passed' })
+ok(xr.ok === false, 'N1：fact 标 done 被拒')
+xr = await xb.call('agentmd_write', { kind: 'task', text: '边界task', weight: 2, acceptance: '验收' })
+const xbTaskId = idOf(xr)
+let xAllRej = true
+for (const w of [2.7, 'abc', null, 0, 99, -5, {}]) {
+  const r = await xb.call('agentmd_update', { id: xbTaskId, weight: w })
+  if (r.ok !== false) xAllRej = false
+}
+ok(xAllRej, 'N2：update 非法 weight（2.7/abc/null/0/99/-5/{}）全被拒')
+xr = await xb.call('agentmd_update', { id: xbTaskId, weight: 3, reason: '影响正确性且不可重查' })
+ok(xr.ok === true, 'N2：合法 weight=3 带 reason 仍可用')
+rmSync(xbDir, { recursive: true, force: true })
+
 rmSync(dir, { recursive: true, force: true })
 console.log(failures.length === 0 ? '\n全部通过。' : '\n失败：\n- ' + failures.join('\n- '))
 process.exit(failures.length === 0 ? 0 : 1)
