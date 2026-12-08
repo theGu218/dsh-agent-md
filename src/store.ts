@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { parse, serialize, emptyState } from './format.js'
@@ -38,9 +38,8 @@ export function createStore(opts: { clock: Clock, memoryDirRaw: unknown, log: Lo
     let base = safe === '' ? 'session' : safe
     // 原始 id 含被清洗/截断的字符时附加短哈希，避免不同 id 碰撞到同一文件（R1）。
     if (raw !== safe) base += '-' + createHash('sha1').update(raw).digest('hex').slice(0, 8)
-    // 保留名 project 留给项目共识层，避免会话文件与 project.md 相撞（R1）。
-    if (base === 'project') base = 'session-project'
-    return base + '.md'
+    // N3：统一 session- 前缀；保留名 project 天然不与 project.md 冲突，无需特判。
+    return 'session-' + base + '.md'
   }
 
   function memoryDir(cwd: string): string {
@@ -57,7 +56,18 @@ export function createStore(opts: { clock: Clock, memoryDirRaw: unknown, log: Lo
   }
 
   function memoryFile(cwd: string, sessionId: unknown): string {
-    return join(memoryDir(cwd), fileNameFor(sessionId))
+    const dir = memoryDir(cwd)
+    const target = join(dir, fileNameFor(sessionId))
+    // N3 迁移：旧命名（无前缀）文件存在且新名不存在时一次性改名。
+    // 仅普通 id 自动迁移；保留名（project/session-project）归属歧义，不自动迁移。
+    const raw = String(sessionId === undefined || sessionId === null ? '' : sessionId)
+    const safe = raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
+    const base = safe === '' ? 'session' : safe
+    if (base !== 'project' && base !== 'session-project' && !existsSync(target)) {
+      const legacy = join(dir, base + '.md')
+      if (existsSync(legacy)) { try { renameSync(legacy, target) } catch { /* 迁移失败不阻塞 */ } }
+    }
+    return target
   }
 
   /** 项目共识层：同一工作目录下所有会话共享，只记事实/约束/决定（跨会话持久）。 */
