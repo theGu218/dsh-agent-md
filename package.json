@@ -19,7 +19,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc --noEmit -p tsconfig.json",
-    "test": "npm run build && node tools/smoke.mjs",
+    "test": "npm run build && node tools/smoke.mjs && node --test tests/plan/contract.test.mjs tests/plan/format.test.mjs tests/plan/store.test.mjs tests/plan/state.test.mjs tests/plan/tools.test.mjs tests/plan/index.test.mjs tests/plan/legacy.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "keywords": [

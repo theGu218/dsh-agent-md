@@ -32,10 +32,10 @@ function harness(cfg = {}) {
   return { dir, reg, sections, mem, agent }
 }
 
-test('接线：8 工具 + 2 section', () => {
+test('接线：9 工具 + 2 section', () => {
   const h = harness()
   assert.equal(name, 'dsh-plan-md')
-  assert.equal(h.reg.size, 8)
+  assert.equal(h.reg.size, 9)
   assert.ok(h.sections.has('plan-md-rules'))
   assert.ok(h.sections.has('plan-md-memory'))
   rmSync(h.dir, { recursive: true, force: true })

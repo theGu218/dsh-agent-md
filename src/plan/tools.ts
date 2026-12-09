@@ -8,6 +8,9 @@ import { enterW0 } from './lifecycle.js'
 import { classify, hasObjective } from './evidence.js'
 import { snapshot, checkScope } from './scope.js'
 import { serializePlan } from './format.js'
+import { importLegacyConstraints } from './legacy.js'
+import { readFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
 
 /** 宿主适配接口（S6 接真实 DSH）。 */
 export interface PlanHost {
@@ -245,6 +248,23 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (err !== null) return fail(err, '项目约束写入被拒：' + err)
           store.savePlan(pf, state)
           return ok('项目约束已更新。')
+        })
+      } },
+    { name: 'planmd_import_legacy', description: '显式导入旧 agent-md 事实/约束（最高 w3）；旧任务不自动迁移。', parameters: { type: 'object', properties: { scope: { type: 'string' }, path: { type: 'string' } }, additionalProperties: false },
+      async execute(args: any, exec: any) {
+        const { cwd, sub } = ctxOf(exec)
+        if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
+        if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能导入。')
+        const sid = host.sessionKey(exec)
+        const legacyPath = typeof args.path === 'string' && args.path !== '' ? args.path : join(cwd, '.agentmd', 'session-' + sid + '.md')
+        if (!existsSync(legacyPath)) return fail('LEGACY_NOT_FOUND', '未找到旧文件：' + legacyPath)
+        const constraints = importLegacyConstraints(readFileSync(legacyPath, 'utf8'))
+        const target = args.scope === 'project' ? store.projectFile(cwd) : store.planFile(cwd, sid)
+        return store.withFileLock(target, () => {
+          const state = store.readPlan(target)
+          for (const c of constraints) if (!state.constraints.some((x) => x.id === c.id)) state.constraints.push(c)
+          store.savePlan(target, state)
+          return ok('已导入 ' + constraints.length + ' 条旧约束（最高 w3）；旧任务未迁移。')
         })
       } },
   ]
