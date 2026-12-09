@@ -24,3 +24,28 @@ jobs:
         run: npm run check
       - name: Build + plan tests
         run: npm test
+
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dev deps
+        run: npm ci
+      - name: Build + pack
+        run: |
+          npm run build
+          npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Install tarball + verify entry
+        run: |
+          mkdir -p "$RUNNER_TEMP/installcheck"
+          cd "$RUNNER_TEMP/installcheck"
+          npm init -y >/dev/null
+          npm install "$RUNNER_TEMP"/thegu218-dsh-plan-md-*.tgz --no-audit --no-fund
+          printf "import * as m from '@thegu218/dsh-plan-md'\nif (typeof m.apply !== 'function' || m.name !== 'dsh-plan-md') { console.error('entry export missing'); process.exit(1) }\nconsole.log('pack entry ok')\n" > check.mjs
+          node check.mjs
+          test -f node_modules/@thegu218/dsh-plan-md/cordis.patch.yml
+          test -f node_modules/@thegu218/dsh-plan-md/locale/zh.json
+          test -f node_modules/@thegu218/dsh-plan-md/icon.svg
