@@ -45,18 +45,31 @@ export function apply(ctx: any, config: any): void {
     const file = store.planFile(cwd, sid)
     const sf = store.stateFile(cwd, sid)
     try {
-      const state = store.readPlan(file)
-      const rt = store.readRuntime(sf)
-      if (!host.isSubagent(agent)) rt.assemblyStep += 1
-      // 外部契约修改检测（spec §6.3-6）：哈希不符 → 暂停并要求确认。
-      if (state.meta.planHash !== '' && contractHash(state) !== state.meta.planHash) {
-        state.meta.status = 'blocked'
-        state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：检测到工具外契约修改，暂停待确认')
-        store.savePlan(file, state)
+      const sub = host.isSubagent(agent)
+      let state = store.readPlan(file)
+      let rt = store.readRuntime(sf)
+      // 装配维护写入走同步试锁（spec §6.1）：锁忙时本轮只渲染不落盘，维护推迟到下次装配；绝不无锁写。
+      const persisted = store.tryWithFileLockSync(file, () => {
+        state = store.readPlan(file)
+        rt = store.readRuntime(sf)
+        if (!sub) rt.assemblyStep += 1
+        let dirty = false
+        // 外部契约修改检测（spec §6.3-6）：哈希不符 → 暂停并要求确认。
+        if (state.meta.planHash !== '' && contractHash(state) !== state.meta.planHash) {
+          state.meta.status = 'blocked'
+          state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：检测到工具外契约修改，暂停待确认')
+          dirty = true
+        }
+        const removed = cleanupW0(state, rt, rt.assemblyStep)
+        if (removed.length > 0) { state.meta.planHash = contractHash(state); dirty = true }
+        if (dirty) store.savePlan(file, state)
+        if (!sub || dirty) store.saveRuntime(sf, rt)
+      })
+      if (!persisted) {
+        // 锁忙（工具正在写）：仅做展示态调整，不落盘。
+        if (!sub) rt.assemblyStep += 1
+        if (state.meta.planHash !== '' && contractHash(state) !== state.meta.planHash) state.meta.status = 'blocked'
       }
-      const removed = cleanupW0(state, rt, rt.assemblyStep)
-      if (removed.length > 0) { state.meta.planHash = contractHash(state); store.savePlan(file, state) }
-      store.saveRuntime(sf, rt)
       if (!diagDone.has(sid)) {
         diagDone.add(sid)
         const ctxText = host.recentContext(agent)

@@ -84,3 +84,22 @@ test('项目共识块注入', async () => {
   assert.ok(h.mem().includes('禁止引入UI框架'))
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P1-4 装配写路径加锁：锁忙时只渲染不落盘', async () => {
+  const h = harness()
+  const call = (n, a = {}) => h.reg.get(n).execute(a, { agent: h.agent })
+  await call('planmd_propose', { goal: ['g'], constraints: [{ id: 'r1', text: 'c', weight: 2 }] })
+  const store = createPlanStore({ planDirRaw: '.planmd', log: () => {}, maxFileBytes: 0 })
+  const file = store.planFile(h.dir, 's1')
+  const sf = store.stateFile(h.dir, 's1')
+  const before = store.readRuntime(sf).assemblyStep
+  const { writeFileSync, unlinkSync } = await import('node:fs')
+  writeFileSync(file + '.lock', '')
+  const text = h.mem()
+  assert.ok(typeof text === 'string' && text.length > 0)
+  assert.equal(store.readRuntime(sf).assemblyStep, before)
+  unlinkSync(file + '.lock')
+  h.mem()
+  assert.ok(store.readRuntime(sf).assemblyStep > before)
+  rmSync(h.dir, { recursive: true, force: true })
+})

@@ -486,7 +486,7 @@ completedRetentionSteps: 10
 <工作目录>/.planmd/<session-id>/state.json
 ```
 
-state.json 存放运行区状态：读取记录、assemblyStep、自修计数、scopeCheck 标记、lite 累计统计。state.json 写入必须与 plan.md 共用同一文件写锁，原子写。
+state.json 存放运行区状态：读取记录、assemblyStep、自修计数、scopeCheck 标记、lite 累计统计。state.json 写入必须与 plan.md 共用同一文件写锁，原子写。装配路径（section 回调）为同步上下文，采用同步试锁：锁被工具占用时本轮只渲染不落盘，装配步推进/外部修改暂停/w0 清理推迟到下次装配重试；任何路径不得无锁写。
 
 project.md 只放项目事实、约束、决定，不放任务、块、执行状态或完成证据。
 

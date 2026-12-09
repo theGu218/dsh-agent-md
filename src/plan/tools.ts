@@ -76,10 +76,12 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
       async execute(_args: any, exec: any) {
         const { cwd, file, sf } = ctxOf(exec)
         if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
-        const state = store.readPlan(file)
-        const rt = store.readRuntime(sf)
-        store.markRead(sf, state.meta, rt.assemblyStep)
-        return ok(serializePlan(state))
+        return store.withFileLock(file, () => {
+          const state = store.readPlan(file)
+          const rt = store.readRuntime(sf)
+          store.markRead(sf, state.meta, rt.assemblyStep)
+          return ok(serializePlan(state))
+        })
       } },
     { name: 'planmd_propose', description: '创建/更新计划草案；mode=full/lite；契约变更触发重新批准。', parameters: { type: 'object', properties: { mode: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, nonGoals: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } }, assumptions: { type: 'array', items: { type: 'object' } }, openQuestions: { type: 'array', items: { type: 'string' } }, chunks: { type: 'array', items: { type: 'object' } }, userQuote: { type: 'string' }, acceptance: { type: 'string' } }, additionalProperties: false },
       async execute(args: any, exec: any) {

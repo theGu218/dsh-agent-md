@@ -69,6 +69,21 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
     return run
   }
 
+  /** 同步试锁（装配路径专用，section 回调为同步）：忙时立即返回 false，不阻塞、不抢锁；维护写入推迟到下次装配。 */
+  function tryWithFileLockSync(file: string, fn: () => void): boolean {
+    if (writeLocks.has(file)) return false
+    const lockPath = file + '.lock'
+    let fd: number
+    try {
+      mkdirSync(dirname(lockPath), { recursive: true })
+      fd = openSync(lockPath, 'wx')
+    } catch { return false }
+    try { fn(); return true } finally {
+      try { closeSync(fd) } catch { /* ignore */ }
+      try { unlinkSync(lockPath) } catch { /* ignore */ }
+    }
+  }
+
   function planDir(cwd: string): string {
     const raw = typeof planDirRaw === 'string' && planDirRaw.trim() !== '' ? planDirRaw.trim() : DEFAULT_DIR
     const root = resolve(cwd)
@@ -178,6 +193,6 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
     return rt.assemblyStep
   }
 
-  return { withFileLock, planDir, sessionDir, planFile, stateFile, projectFile, readPlan, savePlan, readRuntime, saveRuntime, markRead, isReadCurrent, readStatus, bumpStep }
+  return { withFileLock, tryWithFileLockSync, planDir, sessionDir, planFile, stateFile, projectFile, readPlan, savePlan, readRuntime, saveRuntime, markRead, isReadCurrent, readStatus, bumpStep }
 }
 export type PlanStore = ReturnType<typeof createPlanStore>
