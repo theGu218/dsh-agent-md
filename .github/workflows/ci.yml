@@ -22,5 +22,5 @@ jobs:
         run: npm ci
       - name: Type check
         run: npm run check
-      - name: Build + smoke tests
+      - name: Build + plan tests
         run: npm test
