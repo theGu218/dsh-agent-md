@@ -1,105 +1,70 @@
-# dsh-agent-md · 项目结构大纲（v0.9.0）
+# dsh-plan-md 架构
 
-> 一句话：给 DeepSeek Harness（DSH）用的**会话级记忆插件**。每个会话一份 md 文件，每次模型请求自动注入；用工具层硬门槛约束"记什么、算不算完成、权重怎么定"。
->
-> v0.9.0 起为 **TypeScript 多模块**架构（`src/*.ts` 编译到 `dist/*.js`）。本文只写模块/函数名，不写行号（避免漂移）。
+对应实现：v1.0.0。权威设计见 [设计稿](./docs/superpowers/specs/2026-12-09-dsh-plan-md-design.md)（已定版）；本文只描述当前代码结构，冲突时以设计稿为准。
 
----
+## 定位与形态
 
-## 1. 文件清单
+- DSH（DeepSeek Harness）**执行合同插件**，库形态：无独立进程、无 bin、零运行时依赖。
+- 入口 `src/index.ts` → `src/plan/index.ts`，导出 `apply(ctx, config)` 与 `name = 'dsh-plan-md'`。
+- apply 时注册 9 个 `planmd_*` 工具 + 2 个 system prompt section（固定铁律 order 160 / 动态计划 order 161），跟随 `agent/created` / `agent/disposed` 生命周期安装/卸载。
+- 安装：npm 包 + `cordis.patch.yml` 向 DSH profile 插入插件行（`dsh plugin add @thegu218/dsh-plan-md`）。
 
-| 路径 | 职责 |
-| --- | --- |
-| `src/*.ts` | 源码（12 个模块，见下） |
-| `dist/*.js` | 编译产物（npm 发布、DSH 加载；gitignore，发布时构建） |
-| `tsconfig.json` | 编译配置（ES2022 / NodeNext） |
-| `cordis.patch.yml` | 向 DSH profile 插入插件行 `id: agent-md` |
-| `locale/zh.json`、`locale/en.json` | 插件管理面板标题与描述 |
-| `icon.svg` | 图标 |
-| `tools/smoke.mjs` | 126 项冒烟测试（假 ctx，测 dist） |
-| `package.json` | 元数据；exports `.`→`dist/index.js`；`prepublishOnly` 自动构建 |
-| `README.md` / `CHANGELOG.md` / `UNDER_THE_HOOD.md` / `LICENSE` | 文档 |
+## 模块分层（src/plan/，16 模块）
 
----
+单向依赖；宿主耦合全部收口在 plan-host。
 
-## 2. 模块地图（五层单向依赖）
+| 层 | 模块 | 职责 |
+| --- | --- | --- |
+| 契约基础 | types.ts | PlanState / Chunk / Constraint 等数据模型 |
+| | contract.ts | 契约区规范化 + sha256 planHash + 版本递增（w0 块与运行区不计入） |
+| 格式/存储 | format.ts | plan.md ⇄ PlanState 往返（11 区段 + 托管注释） |
+| | store.ts | 缓存读、原子写（tmp+rename）、进程内 + 跨进程文件锁、state.json |
+| | paths.ts | 会话目录名清洗（白名单 / Windows 保留名 / 大小写碰撞） |
+| 规则 | state.ts | 计划/块转换矩阵、启动门禁（已读 / 已批准 / 唯一活动块 / 依赖） |
+| | weights.ts | w0–w4 校验、模型降权限制、就绪块排序 |
+| | lifecycle.ts | w0 进入 / 懒清理 / tombstone / reopen |
+| | scope.ts | glob 匹配、git 基线快照、范围差量比对 |
+| | evidence.ts | L1/L2/L3 证据分级 |
+| 工具门禁 | tools.ts | 9 个工具与全部硬门禁（最大文件，改动热点） |
+| 宿主适配 | plan-host.ts | 唯一接触 DSH 私有接口：会话 / cwd / 子代理判定 / 历史事件 |
+| 注入 | rules.ts | 固定注入的铁律文本 |
+| | render.ts | 注入摘要渲染与预算折叠 |
+| 接线 | index.ts | apply 组装；装配步推进、外部契约修改检测、cleanupW0、section 注册 |
+| 导入 | legacy.ts | 旧 agent-md 事实/约束显式导入（最高 w3，任务不迁移） |
 
+复用的旧基础设施（src/plan/ 之外）：`src/verify.ts`（白名单验收命令，execFile 无 shell）、`src/util.ts`（有界 Map）、`src/format.ts` + `src/types.ts`（旧格式解析，仅供 import_legacy 使用）。旧插件入口与其余旧模块已于 v1.0.0 退役（见 CHANGELOG）。
+
+## 两条主链路
+
+### 注入链（每次模型请求）
+
+`sectionFor(agent)`：读 plan.md / state.json → 非子代理 `assemblyStep+1` → 契约哈希比对（不符 = 工具外修改 → blocked + 变更记录）→ `cleanupW0` 懒清理 → 项目共识块先占预算 → 会话块按剩余预算分层折叠（超限硬切并提示 `planmd_read`）。异常记 warn 返回空串，不打断模型请求。
+
+### 工具链（模型调用）
+
+`execute(args, exec)` → 从 `exec.agent` 取上下文（cwd / session / 子代理）→ `withFileLock` → 门禁校验 → 原子写 plan.md + state.json → 返回 `{ok, message, code}`。
+
+关键门禁：读取记录（G03/G04）、批准证据+时序+版本（G01/G02）、唯一活动块（G05）、依赖（G06）、证据分级（G07）、范围基线差量（G08）、w4 不可变（G09/G10）、子代理权限（G11）、lite 门禁（G15/G20/G21）。完整可测矩阵见设计稿 §12.1。
+
+## 数据布局
+
+```text
+<工作目录>/.planmd/project.md            项目级事实/约束（跨会话共享）
+<工作目录>/.planmd/<session>/plan.md     会话执行合同（用户可读可改）
+<工作目录>/.planmd/<session>/state.json  运行态（读取记录/assemblyStep/自修计数/lite 统计/范围基线）
 ```
-types ──┬─> format ──┬─> store ──┐
-        ├─> scoring ─┤           ├─> index（接线）
-        └─> render <─┘   clock ──┤
-                         verify ─┤
-                         host ───┤
-                         tools ──┘
-```
 
-| 模块 | 层 | 职责 | 关键导出 |
-| --- | --- | --- | --- |
-| `types.ts` | 契约 | MemoryEntry / MemoryState 接口 | 类型 |
-| `util.ts` | 工具 | 有界 Map（近似 LRU） | `boundMap` |
-| `format.ts` | 存储格式 | md ⇄ state 往返、单行校验、证据格式、事件文本 | `parse` `serialize` `emptyState` `cloneState` `clampWeight` `checkEvidence` `singleLineProblem` `eventText` `clip` |
-| `scoring.ts` | 评分（纯） | 有效权重/闲置降档、字符二元组相关性 | `effectiveWeight` `bigrams` `relevanceScore` |
-| `render.ts` | 渲染（纯） | 注入摘要/智能截断/相关性标记、项目共识块、全文 | `renderInjection` `renderProject` `renderFull` |
-| `clock.ts` | 时钟 | **轮次钟单一所有者**：读取/推进/基线恢复（R3 根因收口） | `createClock` |
-| `store.ts` | 存储 | 缓存读、原子写、按文件写互斥、路径解析、ENOENT 失败关闭 | `createStore` |
-| `verify.ts` | 验收 | 白名单裸命令、无 shell、超时、Windows npm 解析、证据限长 | `createVerify` |
-| `host.ts` | 宿主适配 | 收口 DSH 私有接口：会话解析/历史读取/工具定位、可观测降级 | `createHost` |
-| `tools.ts` | 工具 | 五个模型工具，承载全部硬门槛 | `createTools` |
-| `rules.ts` | 提示词 | 固定系统提示规则 | `RULES_TEXT` |
-| `index.ts` | 接线 | `apply(ctx,config)`：建 clock/store/verify/host/tools，注册工具与 section，监听事件 | `apply` `name` |
+- 契约区（目标/非目标/约束/假设/块定义）参与 planHash 与批准绑定；运行区（status/证据/计数等）不参与，状态迁移不失效批准。
+- plan.md 与 state.json 共用同一文件写锁；session-id 经 paths.ts 清洗为安全路径段。
 
-**依赖原则**：纯函数层（format/scoring/render）不依赖宿主；store/clock 管状态；host 收口所有 DSH 耦合；index 只接线。
+## 测试与验证
 
----
+- `tests/plan/` 7 个文件 52 项（node:test，假宿主）；`npm test` = 清洁构建 + 全部 plan 测试。
+- CI：GitHub Actions ubuntu + windows × Node 22（类型检查 + 测试）。
+- 真实宿主 E2E（设计稿 §11.4 发布门禁）与 CI 方案 B 建设中；已知门禁实现缺口见 CHANGELOG [1.0.0] Known issues。
 
-## 3. 数据模型
+## 边界
 
-### 条目（MemoryEntry）
-`id` · `kind`(fact/task) · `text`(≤2000，禁换行) · `weight`(1–3，w3 需 reason) · `reason` · `lock` · `done`/`archived` · `acceptance`/`evidence`(各≤500) · `continuation`(缩进续行) · `uses`/`lastUsed`(引用反馈)。
-
-### 状态（MemoryState）
-`entries[]` · `freeText[]`(手写笔记) · `turn`(轮次钟，落盘为 turn 标记)。
-
-**有效权重**（渲染时算，不持久化）：任务 `声明 − floor(闲置装配步/decayTurns)`；锁定/已完成/fact/未跟踪豁免；w3 任务保底 2。
-
-### 文件格式
-四段（事实与约束 / 任务 / 归档 / 手写笔记）+ 元数据 `<!--m:id wN [lock] [uU] [tT]-->`（取行尾最后一个）+ managed/turn 标记（整行锚定）。
-
----
-
-## 4. 数据流
-
-- **写入**：工具 → `host.toolContext`(选层) → `store.withFileLock`(排队) → `store.readState` → 改 → `store.saveState`(盖 turn + 原子写)。
-- **注入**：每次装配 → `sectionFor` → `store.readState`(恢复 turn 基线) → `clock.bump`(仅父会话) → `host.recentContext` → `host.implicitTouch` → `renderProject` + `renderInjection` → 全局预算 → 系统提示。
-- **验收**：`update` done=true → 先确认条目 → `verify.runVerify`(锁外执行) → 指纹比对 → 终态 w3 理由校验 → 落盘。
-
----
-
-## 5. 对外接口
-
-- **五个工具**：write/update/forget/read/touch（均带 `scope: session|project`）。
-- **两个 section**：agent-md-rules（order 160 固定）/ agent-md-memory（order 161 动态回调）。
-- **两个事件**：agent/created → install；agent/disposed → uninstall。
-- **配置**：memoryDir / maxPromptChars / decayTurns / w3Limit / lockLimit / allowVerify / verifyAllowlist / verifyTimeoutMs。
-
----
-
-## 6. 构建与测试
-
-- `npm run build` = `tsc`（src → dist）
-- `npm run check` = `tsc --noEmit`
-- `npm test` = 构建 + `node tools/smoke.mjs`（126 项，假 ctx）
-- `prepublishOnly` 自动构建；npm 包发 dist。
-
----
-
-## 7. 关键设计约束
-
-- **零运行时依赖**：typescript/@types/node 仅开发期。
-- **会话隔离** + 子会话随父 + **项目共识层**（project.md 跨会话共享）。
-- **轮次单一所有者**（clock）+ 跨重启持久化 + 父子去重。
-- **原子写** + 写互斥 + ENOENT 失败关闭 + 有界资源。
-- **工具层硬门槛**：weight 必填 / w3 理由（含 update 终态）/ acceptance / evidence / 锁定只升不降 / 归档先于删。
-- **权重多源**：模型选档 + 用户锁 + 引用反馈 + 相关性。
-- **真实验收**（可选）：白名单 + 无 shell + 命令前确认 + 指纹比对；**非沙箱**。
-- **可观测降级**：历史不可用记日志，不静默吞失败。
+- 不硬拦截 DSH 原生执行工具：强提示 + 事后检测（范围比对 / 外部修改检测）。
+- 非 git 工作区：范围比对降级 unverified，不假装精确检测。
+- 不做类似插件的兼容 / 集成 / 冲突仲裁。

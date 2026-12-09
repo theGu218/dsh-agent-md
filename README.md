@@ -79,10 +79,10 @@ dsh plugin --profile desktop add @thegu218/dsh-plan-md
 ```bash
 npm run build   # tsc
 npm run check   # 类型检查
-npm test        # 146 旧冒烟 + 52 plan 测试
+npm test        # 52 项 plan 测试（node:test）
 ```
 
-设计稿：`docs/superpowers/specs/2026-12-09-dsh-plan-md-design.md`（已定版）。
+设计稿：`docs/superpowers/specs/2026-12-09-dsh-plan-md-design.md`（已定版）。架构：[ARCHITECTURE.md](./ARCHITECTURE.md)（v1.0.0 实现结构）。
 
 ## 许可
 
