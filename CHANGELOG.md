@@ -2,6 +2,32 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.0] - 2026-12-09
+
+### Changed
+
+- **首个稳定里程碑（工程收尾版）**：插件功能与 0.1.0 相同；本版完成改名收尾并退役旧实现。门禁加固修复将在方案评审后以 1.0.x 发布（见下方 Known issues）。
+- 改名收尾：repository / homepage / bugs 指向 `theGu218/dsh-plan-md`；`package-lock.json` 同步新包名与版本（原残留 agent-md@0.8.2）。
+- `ARCHITECTURE.md` 重写为 plan-md 执行合同结构；README 同步（测试数量、架构链接）。
+- 构建脚本新增 `prebuild` 清洁 `dist`，防止退役代码残留进入发布包。
+
+### Removed
+
+- 退役旧 dsh-agent-md 入口 `src/legacy-index.ts` 及仅被其引用的 7 个旧模块（clock/host/render/rules/scoring/store/tools）；移除 `tools/smoke.mjs`（146 项旧冒烟）与过期文档 `UNDER_THE_HOOD.md`。
+- 保留 `src/format.ts` / `src/types.ts`（`planmd_import_legacy` 导入旧数据必需）与 `src/util.ts` / `src/verify.ts`（新实现复用）。
+
+### Tests
+
+- 52 项 plan 测试（node:test）全绿；CI ubuntu + windows 双平台。
+
+### Known issues（将在 1.0.x 修复，方案讨论中）
+
+- approve / lite / resume 的用户原话证据未拒绝空字符串，空 quote 可绕过证据门禁。
+- 批准时序比较混用事件 seq 与 assemblyStep 两套量纲，真实会话中时序门禁可能失效开放。
+- 约束 `source='manual'` 可被工具参数伪造，绕过 w4 用户证据校验。
+- 计划/块状态机矩阵未完全接线：部分转移直接赋值，verifying 态从未进入。
+- lite 累计影响文件统计未接线，`LITE_FORCE_FULL` 不会触发；w0 reopen 无工具入口。
+- 装配/读取路径存在无锁写；lifecycle「最近引用」检查语义错位（文件路径对比块 id）。
 ## [0.1.0] - 2026-12-09
 
 ### Changed (BREAKING)

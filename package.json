@@ -1,17 +1,17 @@
 {
   "name": "@thegu218/dsh-plan-md",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "description": "DeepSeek Harness 执行合同插件：先澄清、再计划、用户批准后分块执行，每块自验对照 plan.md；w4 用户核心要求锁定，证据分级，偏航暂停。",
   "license": "MIT",
   "author": "theGu218",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/theGu218/dsh-agent-md.git"
+    "url": "git+https://github.com/theGu218/dsh-plan-md.git"
   },
-  "homepage": "https://github.com/theGu218/dsh-agent-md#readme",
+  "homepage": "https://github.com/theGu218/dsh-plan-md#readme",
   "bugs": {
-    "url": "https://github.com/theGu218/dsh-agent-md/issues"
+    "url": "https://github.com/theGu218/dsh-plan-md/issues"
   },
   "engines": {
     "node": ">=22"

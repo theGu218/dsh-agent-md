@@ -1,29 +1,31 @@
 # dsh-plan-md 交接文档
 
-日期：2026-12-09
-状态：S1–S8 完成，v0.1.0 已发布；剩余手动动作与优化项见下。
+日期：2026-12-09（v1.0.0 发布更新）
+状态：v1.0.0 已发布（工程收尾版）；门禁修复方案讨论中，见 `docs/superpowers/specs/2026-12-09-v1.0.x-fix-proposals.md`。
 
 ## 1. 项目现状
 
 - 项目由 dsh-agent-md（会话记忆插件）重构为 **dsh-plan-md（执行合同插件）**。
-- npm：`@thegu218/dsh-plan-md@0.1.0` 已发布；旧包 `@thegu218/dsh-agent-md` 已 deprecated。
-- tag：`plan-md-v0.1.0`（旧项目占用过 v0.1.0，新 tag 统一加 `plan-md-` 前缀）。
-- CI：GitHub Actions ubuntu+windows 全绿；测试 = 52 项 plan（node:test）+ 146 项旧冒烟。
+- npm：`@thegu218/dsh-plan-md@1.0.0` 已发布；旧包 `@thegu218/dsh-agent-md` 已 deprecated。
+- tag：`plan-md-v1.0.0`（新 tag 统一加 `plan-md-` 前缀）；里程碑 GitHub Release 已发。
+- 仓库已改名 `theGu218/dsh-plan-md`；本地 remote、package.json repository/homepage/bugs、package-lock 均已同步。
+- CI：GitHub Actions ubuntu+windows 全绿；测试 = 52 项 plan（node:test）。
 - 入口：`dist/index.js` 导出 plan 插件（name=dsh-plan-md，工具 planmd_*，目录 .planmd/）。
-- 旧实现保留于 `src/legacy-index.ts`，旧冒烟跑它防回归；`src/plan/legacy.ts` 负责旧数据导入。
+- **旧实现已于 1.0.0 退役**：legacy-index 与 clock/host/render/rules/scoring/store/tools 已删，旧冒烟移除；保留 `src/format.ts` + `src/types.ts`（import_legacy 必需）与 `src/util.ts` + `src/verify.ts`（新实现复用）。
+- 功能与 0.1.0 相同；已知门禁缺口如实记录于 CHANGELOG [1.0.0] Known issues，修复待方案确认。
 
 ## 2. 必读文档（按优先级）
 
 1. `AGENTS.md` —— 项目指令：任务前必读设计稿。
-2. `docs/superpowers/specs/2026-12-09-dsh-plan-md-design.md` —— **已定版设计稿（唯一权威）**，含三轮评审修订与修订记录。
-3. `docs/superpowers/plans/2026-12-09-plan-md-refactor.md` —— S1–S8 阶段计划。
-4. `docs/superpowers/plans/2026-12-09-m0-host-probe.md` + 本地 `PROBE-PLAN.md`（gitignore）—— M0 宿主探测结论。
-5. README / CHANGELOG / ARCHITECTURE（ARCHITECTURE 仍是旧版描述，待优化）。
+2. `docs/superpowers/specs/2026-12-09-dsh-plan-md-design.md` —— **已定版设计稿（唯一权威）**。
+3. `docs/superpowers/specs/2026-12-09-v1.0.x-fix-proposals.md` —— 修复与优化方案讨论稿（待评审，未定版）。
+4. `docs/superpowers/plans/2026-12-09-plan-md-refactor.md` + `2026-12-09-m0-host-probe.md` + 本地 `PROBE-PLAN.md`（gitignore）—— 实施计划与 M0 探测结论。
+5. README / CHANGELOG / ARCHITECTURE（已重写为 plan-md 结构）。
 
 ## 3. 代码结构
 
 `src/plan/` 16 模块：types / contract / format / paths / store / state / weights / lifecycle / evidence / scope / tools / plan-host / render / rules / index / legacy。
-复用旧 `util.ts`（有界 Map）、`verify.ts`（白名单命令）。
+复用旧基础设施：format.ts + types.ts（旧格式解析，仅供导入）、util.ts（有界 Map）、verify.ts（白名单命令）。
 
 关键机制：
 - 契约区/运行区分离；planHash 只覆盖契约区（w0 块除外），状态迁移不失效批准。
@@ -34,6 +36,7 @@
 - w0 观察期默认 10 步，清理留 tombstone；w4/lock 不自动删。
 - lite：活动块排斥、累计文件 >4 强制 full、验收冻结。
 - 子代理仅 planmd_read。
+- ⚠ 上述部分门禁存在实现缺口（空 quote / 时序量纲 / manual 伪造 / 矩阵未接线 / lite 统计未接线 / reopen 无入口 / 无锁写），详见 CHANGELOG 与方案讨论稿。
 
 ## 4. 约定
 
@@ -43,23 +46,22 @@
 - 设计稿改动需自审（残留扫描/编号/一致性）并提示用户评审。
 - 始终简体中文回复。
 
-## 5. 剩余手动动作（无权限工具，需用户操作）
+## 5. 手动动作状态
 
-1. GitHub 仓库改名 dsh-agent-md → dsh-plan-md（Settings）。改后更新本地 remote URL 与 package.json repository 字段。
-2. 里程碑 Release：基于 plan-md-v0.1.0，标题建议 `dsh-plan-md v0.1.0 — 执行合同插件首发`。
-3. 本机 desktop profile 切换（可选）：
+1. ✅ GitHub 仓库改名 + 本地 remote + package.json + lock 同步（1.0.0 完成）。
+2. ✅ 里程碑 Release：plan-md-v1.0.0。
+3. 可选：本机 desktop profile 切换：
    ```powershell
    dsh plugin --profile desktop remove dsh-agent-md
    dsh plugin --profile desktop add @thegu218/dsh-plan-md
    ```
 
-## 6. 优化 backlog（不阻塞使用）
+## 6. 下一步（待用户挑选方案）
 
-- CI 方案 B：确定性测试 provider + headless E2E（当前为 A 底线 + 发布前真实 E2E）。
-- 相关性排序接入注入（orderReadyChunks 的 relevance 参数未接线）。
-- lite 记录自验路径接 verify_chunk。
-- 诊断可观测性增强（logger info 不落盘，考虑写 state.json.diag）。
-- ARCHITECTURE.md 更新为 plan-md 结构。
+见方案讨论稿决策清单。建议节奏：
+- 1.0.1：低风险加固（空 quote 拒绝、manual 信任边界、无锁写修复）。
+- 1.1.0：行为变更（时序基准、状态机接线、lite 统计/reopen），需真实宿主 E2E 背书。
+- 1.2.0：CI 方案 B（确定性 provider + headless E2E）+ 可观测性/注入优化。
 
 ## 7. 探测环境与方法（可复用）
 
@@ -78,6 +80,7 @@
 - w0 降权/清理不能改契约哈希，否则外部修改检测自锁。
 - npm 新包发布后有 staging 延迟（短暂 404/409），等待即可，勿重复发布。
 - 探针进程清理时按 Name 过滤，避免命令行自匹配杀掉自身 shell。
+- tsc 不清理 dist：退役文件残留会随包发布（1.0.0 已加 prebuild 清洁）。
 
 ## 9. 常用命令
 
