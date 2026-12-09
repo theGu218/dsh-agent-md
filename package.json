@@ -1,8 +1,8 @@
 {
-  "name": "@thegu218/dsh-agent-md",
-  "version": "0.10.0",
+  "name": "@thegu218/dsh-plan-md",
+  "version": "0.1.0",
   "type": "module",
-  "description": "项目级 agent.md 记忆插件：把对话里重要的事实、约束和任务写进工作目录下的 agent.md，每次请求自动注入；任务完成后降权或删除条目，让长任务不再失忆。",
+  "description": "DeepSeek Harness 执行合同插件：先澄清、再计划、用户批准后分块执行，每块自验对照 plan.md；w4 用户核心要求锁定，证据分级，偏航暂停。",
   "license": "MIT",
   "author": "theGu218",
   "repository": {
@@ -28,11 +28,12 @@
     "dsh",
     "dsh-plugin",
     "cordis",
-    "memory",
-    "context",
-    "agent-md",
-    "agent-memory",
-    "记忆"
+    "plan",
+    "planning",
+    "execution-contract",
+    "plan-md",
+    "计划",
+    "执行合同"
   ],
   "exports": {
     ".": "./dist/index.js",

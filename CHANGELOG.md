@@ -2,6 +2,27 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.0] - 2026-12-09
+
+### Changed (BREAKING)
+
+- **项目重构为 dsh-plan-md**：从会话记忆插件重构为执行合同插件。包名 `@thegu218/dsh-plan-md`，插件 id `plan-md`，工具前缀 `planmd_`，文件目录 `.planmd/`。
+- 入口切换：`dist/index.js` 导出 plan-md；旧实现保留于 `legacy-index.ts` 供回归与导入。
+
+### Added
+
+- 契约区/运行区分离 + planHash 版本绑定（批准/读取记录不因状态迁移失效）。
+- 状态机：none/clarifying/proposed/approved/executing/revising/blocked/completed；块含 partial/done-unverified。
+- 权重 w0–w4：w4 用户主权档（用户证据+自动锁），w0 已完成观察期清理（tombstone/reopen）。
+- lite/full 双模式：lite 小修改免独立批准，活动块排斥/累计文件门禁/验收冻结。
+- 9 个工具：read/propose/approve/revise/update/start_chunk/verify_chunk/project_update/import_legacy。
+- 证据分级 L1/L2/L3；范围合同 + 基线差量比对；子代理权限矩阵；外部契约修改检测。
+- 旧 agent-md 事实/约束显式导入（最高 w3，任务不迁移）。
+
+### Tests
+
+- 52 项 plan 测试（node:test）+ 146 项旧冒烟；真实 DSH headless 全链路活体验证 + tarball 安装验证。
+
 ## [0.10.0] - 2026-12-08
 
 ### Changed (BREAKING)
