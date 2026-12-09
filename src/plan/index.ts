@@ -3,7 +3,7 @@
  * 先澄清、再计划、用户批准后分块执行、逐块自验对照 plan.md。
  * 并行新建模块；S7 切换入口前旧 dsh-agent-md 入口保持不变。
  */
-import { createPlanStore } from './store.js'
+import { createPlanStore, pushDiag } from './store.js'
 import { createPlanHost } from './plan-host.js'
 import { createPlanTools } from './tools.js'
 import { renderInjection, renderProject } from './render.js'
@@ -59,10 +59,11 @@ export function apply(ctx: any, config: any): void {
         if (state.meta.planHash !== '' && contractHash(state) !== state.meta.planHash && state.meta.status !== 'blocked') {
           state.meta.status = nextPlanStatus(state.meta.status, 'external-edit') ?? 'blocked'
           state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：检测到工具外契约修改，暂停待确认')
+          pushDiag(rt, rt.assemblyStep, '外部契约修改 → blocked')
           dirty = true
         }
         const removed = cleanupW0(state, rt, rt.assemblyStep)
-        if (removed.length > 0) { state.meta.planHash = contractHash(state); dirty = true }
+        if (removed.length > 0) { state.meta.planHash = contractHash(state); pushDiag(rt, rt.assemblyStep, 'w0 清理：' + removed.join(',')); dirty = true }
         if (dirty) store.savePlan(file, state)
         if (!sub || dirty) store.saveRuntime(sf, rt)
       })

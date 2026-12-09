@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { PlanStore } from './store.js'
+import { pushDiag } from './store.js'
 import type { PlanState, Constraint, Chunk, Weight } from './types.js'
 import { activeChunk, canStartChunk, nextPlanStatus, nextChunkStatus } from './state.js'
 import { validateWeight, modelCanDowngrade } from './weights.js'
@@ -105,7 +106,8 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           const state = store.readPlan(file)
           const rt = store.readRuntime(sf)
           store.markRead(sf, state.meta, rt.assemblyStep)
-          return ok(serializePlan(state))
+          const diagText = rt.diag.length > 0 ? '\n\n近期诊断（最近 10 条）：\n' + rt.diag.slice(-10).join('\n') : ''
+          return ok(serializePlan(state) + diagText)
         })
       } },
     { name: 'planmd_propose', description: '创建/更新计划草案；mode=full/lite；契约变更触发重新批准。', parameters: { type: 'object', properties: { mode: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, nonGoals: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } }, assumptions: { type: 'array', items: { type: 'object' } }, openQuestions: { type: 'array', items: { type: 'string' } }, chunks: { type: 'array', items: { type: 'object' } }, userQuote: { type: 'string' }, acceptance: { type: 'string' } }, additionalProperties: false },
@@ -155,13 +157,13 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           const rt = store.readRuntime(sf)
           if (state.meta.status !== 'proposed') return fail('NOT_PROPOSED', '当前状态不可批准。')
           if (rt.proposed === null) return fail('NO_PROPOSAL', '无草案记录。')
-          if (state.meta.planVersion !== rt.proposed.planVersion || state.meta.planHash !== rt.proposed.planHash) return fail('APPROVE_VERSION_STALE', '计划已变更，旧批准失效。')
+          if (state.meta.planVersion !== rt.proposed.planVersion || state.meta.planHash !== rt.proposed.planHash) { pushDiag(rt, rt.assemblyStep, 'APPROVE_VERSION_STALE'); store.saveRuntime(sf, rt); return fail('APPROVE_VERSION_STALE', '计划已变更，旧批准失效。') }
           const quote = String(args.quote ?? '').trim()
           if (quote === '') return fail('APPROVE_EMPTY_QUOTE', '批准原话不能为空。')
           const baseline = rt.proposed.seqBaseline
-          if (typeof baseline !== 'number' || baseline < 0) return fail('APPROVE_BASELINE_UNAVAILABLE', '草案时序基线不可用（历史事件缺失），请重新 propose 或用户手改 approved。')
+          if (typeof baseline !== 'number' || baseline < 0) { pushDiag(rt, rt.assemblyStep, 'APPROVE_BASELINE_UNAVAILABLE'); store.saveRuntime(sf, rt); return fail('APPROVE_BASELINE_UNAVAILABLE', '草案时序基线不可用（历史事件缺失），请重新 propose 或用户手改 approved。') }
           const hit = host.userMessages(exec?.agent).some((m) => m.step > baseline && m.text.includes(quote))
-          if (!hit) return fail('APPROVE_SOURCE_NOT_USER', '批准原话必须来自草案之后的真实用户消息。')
+          if (!hit) { pushDiag(rt, rt.assemblyStep, 'APPROVE_SOURCE_NOT_USER'); store.saveRuntime(sf, rt); return fail('APPROVE_SOURCE_NOT_USER', '批准原话必须来自草案之后的真实用户消息。') }
           state.meta.status = nextPlanStatus(state.meta.status, 'approve')!
           store.savePlan(file, state)
           return ok('计划已批准（v' + state.meta.planVersion + '）。')
@@ -266,6 +268,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (sc.unverified) rt.scopeCheck[chunk.id] = 'unverified'
           else if (sc.outOfScope.length > 0 || sc.deleted.length > 0) {
             chunkEvent(chunk, 'fail'); planEvent(state, 'fail')
+            pushDiag(rt, rt.assemblyStep, 'SCOPE_VIOLATION：' + sc.outOfScope.join(',') + ' 删除：' + sc.deleted.join(','))
             store.savePlan(file, state); store.saveRuntime(sf, rt)
             return fail('SCOPE_VIOLATION', '越界：' + sc.outOfScope.join(',') + ' 删除：' + sc.deleted.join(','))
           }

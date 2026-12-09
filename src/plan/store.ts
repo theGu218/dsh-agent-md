@@ -29,6 +29,12 @@ export function emptyRuntime(): RuntimeState {
   return { assemblyStep: 0, readRecord: null, repairs: {}, liteStats: { count: 0, files: [] }, scopeCheck: {}, diag: [], proposed: null, frozen: {} }
 }
 
+/** 有界诊断落盘（最近 50 条，带 assemblyStep）。 */
+export function pushDiag(rt: RuntimeState, step: number, msg: string): void {
+  rt.diag.push('[' + step + '] ' + msg)
+  if (rt.diag.length > 50) rt.diag.splice(0, rt.diag.length - 50)
+}
+
 /** 计划存储层：缓存读、原子写、文件锁、state.json 运行区、读取记录。 */
 export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFileBytes: number }) {
   const { planDirRaw, log, maxFileBytes } = opts

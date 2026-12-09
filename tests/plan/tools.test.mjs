@@ -316,3 +316,14 @@ test('P1-3 reopen w0 块：用户证据 + 权重恢复 + completed→executing',
   assert.equal((await h.call('planmd_update', { reopenChunk: 'gone', userQuote: '可以，按这个做' })).code, 'REOPEN_NOT_AVAILABLE')
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P2-2 diag 落盘且 planmd_read 可见', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  await h.call('planmd_approve', { quote: '不存在的话' })
+  const rt = h.store.readRuntime(h.store.stateFile(h.dir, 's'))
+  assert.ok(rt.diag.some((d) => d.includes('APPROVE_SOURCE_NOT_USER')))
+  const r = await h.call('planmd_read')
+  assert.ok(r.message.includes('近期诊断'))
+  rmSync(h.dir, { recursive: true, force: true })
+})
