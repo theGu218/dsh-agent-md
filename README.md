@@ -73,6 +73,7 @@ dsh plugin --profile desktop add @thegu218/dsh-plan-md
 - 第一版**不硬拦截** DSH 原生执行工具；未读计划/未批准就执行会被强提示纠正与事后检测。
 - 不做类似插件兼容/集成/仲裁；执行权威以 plan.md 为准。
 - 旧 dsh-agent-md 数据不自动读取；`planmd_import_legacy` 显式导入事实/约束（最高 w3）。
+- 范围合同的「禁止动作」当前仅**文件删除**可自动检测（forbidden 含「删除文件」时生效）；其余语义动作（改公开 API、发布等）为提示级约束，靠强提示与人工核对。
 
 ## 开发
 
