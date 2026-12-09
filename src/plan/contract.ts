@@ -24,7 +24,8 @@ export function normalizeContract(state: PlanState): string {
   for (const a of as) {
     lines.push('A:' + a.id + '|' + norm(a.text))
   }
-  const ks = [...state.chunks].sort((a, b) => a.id.localeCompare(b.id))
+  // w0 已完成块属运行区生命周期，不参与契约哈希（避免降权/清理触发自锁）。
+  const ks = state.chunks.filter((c) => c.weight !== 0).sort((a, b) => a.id.localeCompare(b.id))
   for (const k of ks) {
     const scope = 'allow=' + [...k.scope.allow].sort().map(norm).join(',')
       + '|exc=' + [...k.scope.exceptions].sort().map(norm).join(',')

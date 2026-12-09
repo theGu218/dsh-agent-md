@@ -55,7 +55,7 @@ export function apply(ctx: any, config: any): void {
         store.savePlan(file, state)
       }
       const removed = cleanupW0(state, rt, rt.assemblyStep)
-      if (removed.length > 0) store.savePlan(file, state)
+      if (removed.length > 0) { state.meta.planHash = contractHash(state); store.savePlan(file, state) }
       store.saveRuntime(sf, rt)
       if (!diagDone.has(sid)) {
         diagDone.add(sid)

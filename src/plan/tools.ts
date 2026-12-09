@@ -245,6 +245,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           }
           chunk.status = hasObjective(chunk.evidence) ? 'done' : 'done-unverified'
           if (chunk.status === 'done') enterW0(chunk, rt.assemblyStep, retention)
+          state.meta.planHash = contractHash(state)
           const required = state.chunks.filter((c) => c.status !== 'skipped')
           if (required.every((c) => c.status === 'done' || c.status === 'done-unverified')) state.meta.status = 'completed'
           store.savePlan(file, state); store.saveRuntime(sf, rt)
