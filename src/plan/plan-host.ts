@@ -49,9 +49,19 @@ export function createPlanHost(ctx: any, log: LogFn): PlanHost & { recentContext
       if (ev?.type !== 'user/message') continue
       const content = ev?.data?.content
       const text = Array.isArray(content) ? content.filter((b: any) => b?.type === 'text').map((b: any) => b.text).join('') : ''
-      if (text !== '') out.push({ text, step: Number(ev?.seq ?? out.length) })
+      const seq = Number(ev?.seq)
+      if (text !== '' && Number.isFinite(seq)) out.push({ text, step: seq })
     }
     return out
+  }
+  /** 当前历史最大事件序号；无事件/无 seq 返回 -1（批准失败关闭）。 */
+  function latestSeq(agent: any): number {
+    let max = -1
+    for (const ev of events(agent)) {
+      const s = Number(ev?.seq)
+      if (Number.isFinite(s) && s > max) max = s
+    }
+    return max
   }
   function recentContext(agent: any): string {
     const texts: string[] = []
@@ -65,5 +75,5 @@ export function createPlanHost(ctx: any, log: LogFn): PlanHost & { recentContext
     }
     return texts.join('\n').slice(-4000)
   }
-  return { cwdOf, sessionKey, isSubagent, userMessages, recentContext }
+  return { cwdOf, sessionKey, isSubagent, userMessages, latestSeq, recentContext }
 }

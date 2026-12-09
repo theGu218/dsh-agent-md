@@ -22,7 +22,7 @@ export interface RuntimeState {
   liteStats: { count: number, files: string[] }
   scopeCheck: Record<string, 'ok' | 'unverified'>
   diag: string[]
-  proposed: { step: number, planVersion: number, planHash: string } | null
+  proposed: { step: number, seqBaseline: number, planVersion: number, planHash: string } | null
   frozen: Record<string, { acceptance: string, scope: string, baseline: string | null }>
 }
 export function emptyRuntime(): RuntimeState {

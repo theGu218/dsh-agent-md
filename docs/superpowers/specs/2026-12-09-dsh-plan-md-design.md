@@ -613,11 +613,12 @@ session-id 必须清洗为安全路径段：
 插件校验：
 
 1. quote 必须来自真实 user/message，不能来自 assistant/system/developer。
-2. quote 必须发生在当前计划草案提出之后。
+2. quote 必须发生在当前计划草案提出之后：时序基准为草案生成时宿主历史的最大事件序号（seqBaseline），批准消息的事件序号必须严格大于该基准；事件序号与装配步（assemblyStep）是不同量纲，不得混用。
 3. approve 必须绑定当前 planId / planVersion / planHash。
 4. 草案契约区变更后，旧批准失效，必须重新批准。
 5. 模型需说明批准意图；若用户消息明显与执行当前计划无关，不得冒充批准。
 6. 历史不可用时，批准失败关闭，不静默降级。
+7. 草案时历史事件序号不可用（seqBaseline < 0）时，工具批准失败关闭（APPROVE_BASELINE_UNAVAILABLE）；用户可重新 propose 或走手改 approved 路径。
 
 语义意图无法由插件完全判定；第一版采用“真实消息 + 时序 + 版本绑定 + 模型意图说明 + 强提示”。
 

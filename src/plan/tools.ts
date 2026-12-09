@@ -18,6 +18,7 @@ export interface PlanHost {
   sessionKey(exec: any): string
   isSubagent(exec: any): boolean
   userMessages(exec: any): { text: string, step: number }[]
+  latestSeq(agent: any): number
 }
 type LogFn = (level: string, text: string, err?: unknown) => void
 const ok = (message: string) => ({ ok: true, message })
@@ -114,7 +115,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           state.meta = bumped.meta
           state.meta.status = state.openQuestions.length > 0 ? 'clarifying' : 'proposed'
           state.meta.mode = 'full'
-          rt.proposed = { step: rt.assemblyStep, planVersion: state.meta.planVersion, planHash: state.meta.planHash }
+          rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
           return ok('草案已生成（v' + state.meta.planVersion + '），等待用户批准。')
         })
@@ -132,7 +133,9 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (state.meta.planVersion !== rt.proposed.planVersion || state.meta.planHash !== rt.proposed.planHash) return fail('APPROVE_VERSION_STALE', '计划已变更，旧批准失效。')
           const quote = String(args.quote ?? '').trim()
           if (quote === '') return fail('APPROVE_EMPTY_QUOTE', '批准原话不能为空。')
-          const hit = host.userMessages(exec?.agent).some((m) => m.step > rt.proposed!.step && m.text.includes(quote))
+          const baseline = rt.proposed.seqBaseline
+          if (typeof baseline !== 'number' || baseline < 0) return fail('APPROVE_BASELINE_UNAVAILABLE', '草案时序基线不可用（历史事件缺失），请重新 propose 或用户手改 approved。')
+          const hit = host.userMessages(exec?.agent).some((m) => m.step > baseline && m.text.includes(quote))
           if (!hit) return fail('APPROVE_SOURCE_NOT_USER', '批准原话必须来自草案之后的真实用户消息。')
           state.meta.status = nextPlanStatus('proposed', 'approve')!
           store.savePlan(file, state)
@@ -156,7 +159,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           state.meta = bumped.meta
           state.meta.status = 'proposed'
           state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：修订（' + String(args.reason) + '），待重新批准')
-          rt.proposed = { step: rt.assemblyStep, planVersion: state.meta.planVersion, planHash: state.meta.planHash }
+          rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
           return ok('契约已修订（v' + state.meta.planVersion + '），需重新批准。')
         })

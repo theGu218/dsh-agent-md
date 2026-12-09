@@ -11,7 +11,10 @@ function harness(cfg = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'plan-idx-'))
   const reg = new Map()
   const sections = new Map()
-  const events = [{ type: 'user/message', seq: 1, data: { content: [{ type: 'text', text: '可以，按这个做' }] } }]
+  const events = [
+    { type: 'user/message', seq: 1, data: { content: [{ type: 'text', text: '可以，按这个做' }] } },
+    { type: 'assistant/message', seq: 2, data: { message: { content: [{ type: 'text', text: '草案' }] } } },
+  ]
   const agent = {
     id: 's1',
     session: { header: { id: 's1', cwd: dir }, snapshotEvents: () => events },
@@ -29,7 +32,7 @@ function harness(cfg = {}) {
   }
   apply(ctx, cfg)
   const mem = () => sections.get('plan-md-memory').text()
-  return { dir, reg, sections, mem, agent }
+  return { dir, reg, sections, mem, agent, events }
 }
 
 test('接线：9 工具 + 2 section', () => {
@@ -46,6 +49,7 @@ test('注入含 w4 与当前块验收；预算折叠保 w4', async () => {
   const h = harness()
   const call = (n, a = {}) => h.reg.get(n).execute(a, { agent: h.agent })
   await call('planmd_propose', { goal: ['g'], constraints: [{ id: 'r1', text: '每窗口独立', weight: 4, quote: '可以，按这个做' }], chunks: [{ id: 'c1', title: '状态机', weight: 2, acceptance: '未批准不能执行', scope: { allow: [], exceptions: [], forbidden: [] }, deps: [] }] })
+  h.events.push({ type: 'user/message', seq: 3, data: { content: [{ type: 'text', text: '可以，按这个做' }] } })
   await call('planmd_approve', { quote: '可以，按这个做' })
   await call('planmd_read')
   await call('planmd_start_chunk', { id: 'c1' })

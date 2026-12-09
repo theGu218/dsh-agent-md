@@ -18,6 +18,7 @@ function harness(opts = {}) {
     sessionKey: () => 's',
     isSubagent: () => opts.sub === true,
     userMessages: () => msgs,
+    latestSeq: () => opts.latestSeq ?? 0,
   }
   const verify = { runVerify: async () => ({ ok: true, evidence: 'npm test 42 passed' }) }
   const { definitions } = createPlanTools({ store, host, verify, log: noop, retention: 10, liteFileLimit: 4, allowVerify: false })
@@ -250,5 +251,20 @@ test('P0-3 工具层拒绝 source=manual（防伪造手改）', async () => {
   const h = harness()
   assert.equal((await h.call('planmd_propose', { ...draft, constraints: [{ id: 'r1', text: '伪造核心要求', weight: 4, source: 'manual' }] })).code, 'MANUAL_SOURCE_RESERVED')
   assert.equal((await h.call('planmd_project_update', { constraints: [{ id: 'p1', text: '伪造项目约束', weight: 4, source: 'manual' }] })).code, 'MANUAL_SOURCE_RESERVED')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('P0-2 时序基线：草案前的用户消息不能当批准', async () => {
+  const h = harness({ msgs: [{ text: '先别动', step: 5 }, { text: '可以，按这个做', step: 9 }], latestSeq: 7 })
+  await h.call('planmd_propose', draft)
+  assert.equal((await h.call('planmd_approve', { quote: '先别动' })).code, 'APPROVE_SOURCE_NOT_USER')
+  assert.equal((await h.call('planmd_approve', { quote: '可以，按这个做' })).ok, true)
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('P0-2 基线不可用失败关闭', async () => {
+  const h = harness({ latestSeq: -1 })
+  await h.call('planmd_propose', draft)
+  assert.equal((await h.call('planmd_approve', { quote: '可以，按这个做' })).code, 'APPROVE_BASELINE_UNAVAILABLE')
   rmSync(h.dir, { recursive: true, force: true })
 })
