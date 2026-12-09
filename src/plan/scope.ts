@@ -25,17 +25,27 @@ export function changedFiles(cwd: string): string[] | null {
   } catch { return null }
 }
 
-/** 范围比对：越界文件 / 删除命中 / 不可验证。 */
-export function checkScope(cwd: string, allow: string[], exceptions: string[], forbidden: string[]): { outOfScope: string[], deleted: string[], unverified: boolean } {
-  const files = changedFiles(cwd)
-  if (files === null) return { outOfScope: [], deleted: [], unverified: true }
-  const outOfScope = files.filter((f) => !allow.some((g) => globMatch(f, g)) && !exceptions.some((g) => globMatch(f, g)))
-  let deleted: string[] = []
-  if (forbidden.includes('删除文件')) {
-    try {
-      const out = execFileSync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8' })
-      deleted = out.split('\n').filter((l) => /^( D|D |AD)/.test(l)).map((l) => l.slice(3).trim())
-    } catch { /* ignore */ }
+/** 解析 porcelain 状态为 文件→状态码。 */
+function statusMap(status: string): Map<string, string> {
+  const m = new Map<string, string>()
+  for (const l of status.split('\n').filter(Boolean)) m.set(l.slice(3).trim().replace(/^"|"$/g, ''), l.slice(0, 2))
+  return m
+}
+
+/** 范围比对（基线差量）：只检查启动后新增/变化的文件；非 git 降级 unverified。 */
+export function checkScope(cwd: string, allow: string[], exceptions: string[], forbidden: string[], baseline: string | null): { outOfScope: string[], deleted: string[], unverified: boolean } {
+  if (baseline === null) return { outOfScope: [], deleted: [], unverified: true }
+  let current: string
+  try { current = execFileSync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8' }) } catch { return { outOfScope: [], deleted: [], unverified: true } }
+  const base = statusMap(baseline.includes('\n') ? baseline.slice(baseline.indexOf('\n') + 1) : '')
+  const now = statusMap(current)
+  const delta: string[] = []
+  const deleted: string[] = []
+  for (const [f, code] of now) {
+    if (base.get(f) === code) continue
+    delta.push(f)
+    if (forbidden.includes('删除文件') && /^( D|D |AD)/.test(code)) deleted.push(f)
   }
+  const outOfScope = delta.filter((f) => !allow.some((g) => globMatch(f, g)) && !exceptions.some((g) => globMatch(f, g)))
   return { outOfScope, deleted, unverified: false }
 }

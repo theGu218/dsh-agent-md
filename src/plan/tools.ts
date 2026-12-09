@@ -27,21 +27,22 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
   const { store, host, verify, retention, liteFileLimit, allowVerify } = opts
   function newId(): string { return randomBytes(3).toString('hex') }
   function ctxOf(exec: any) {
-    const cwd = host.cwdOf(exec)
-    const sid = host.sessionKey(exec)
-    return { cwd, file: store.planFile(cwd, sid), sf: store.stateFile(cwd, sid), sub: host.isSubagent(exec) }
+    const agent = exec?.agent
+    const cwd = host.cwdOf(agent)
+    const sid = host.sessionKey(agent)
+    return { cwd, file: store.planFile(cwd, sid), sf: store.stateFile(cwd, sid), sub: host.isSubagent(agent) }
   }
   function checkWeight(w: Weight, c: { reason?: string, source?: Constraint['source'], quote?: string }, exec: any): string | null {
     const err = validateWeight(w, c)
     if (err !== null) return err
     if (w === 4 && c.source !== 'manual') {
-      const msgs = host.userMessages(exec)
+      const msgs = host.userMessages(exec?.agent)
       if (!msgs.some((m) => m.text.includes(c.quote ?? ''))) return 'W4_NO_USER_EVIDENCE'
     }
     return null
   }
   function applyConstraints(state: PlanState, list: any[], exec: any): string | null {
-    const proj = store.readPlan(store.projectFile(host.cwdOf(exec)))
+    const proj = store.readPlan(store.projectFile(host.cwdOf(exec?.agent)))
     for (const item of list) {
       const w = Number(item.weight) as Weight
       const err = checkWeight(w, item, exec)
@@ -91,7 +92,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
             if (activeChunk(state) !== undefined) return fail('LITE_BLOCKED_BY_ACTIVE_CHUNK', '存在活动块，lite 被拒绝。')
             if (rt.liteStats.files.length > liteFileLimit) return fail('LITE_FORCE_FULL', 'lite 累计影响文件超限，必须 full。')
             const quote = String(args.userQuote ?? '')
-            if (!host.userMessages(exec).some((m) => m.text.includes(quote))) return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据。')
+            if (!host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据。')
             state.liteRecords.push({ id: newId(), goal: String(args.goal ?? ''), acceptance: String(args.acceptance ?? ''), approvalQuote: quote, evidence: [], atStep: rt.assemblyStep })
             rt.liteStats.count += 1
             state.meta.status = 'approved'; state.meta.mode = 'lite'
@@ -126,7 +127,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (rt.proposed === null) return fail('NO_PROPOSAL', '无草案记录。')
           if (state.meta.planVersion !== rt.proposed.planVersion || state.meta.planHash !== rt.proposed.planHash) return fail('APPROVE_VERSION_STALE', '计划已变更，旧批准失效。')
           const quote = String(args.quote ?? '').trim()
-          const hit = host.userMessages(exec).some((m) => m.step > rt.proposed!.step && m.text.includes(quote))
+          const hit = host.userMessages(exec?.agent).some((m) => m.step > rt.proposed!.step && m.text.includes(quote))
           if (!hit) return fail('APPROVE_SOURCE_NOT_USER', '批准原话必须来自草案之后的真实用户消息。')
           state.meta.status = nextPlanStatus('proposed', 'approve')!
           store.savePlan(file, state)
@@ -155,7 +156,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           return ok('契约已修订（v' + state.meta.planVersion + '），需重新批准。')
         })
       } },
-    { name: 'planmd_update', description: '非关键区留痕；关键区变更必须 revise；lite 验收冻结。', parameters: { type: 'object', properties: { note: { type: 'string' }, liteId: { type: 'string' }, acceptance: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } } }, additionalProperties: false },
+    { name: 'planmd_update', description: '非关键区留痕；关键区变更必须 revise；lite 验收冻结。', parameters: { type: 'object', properties: { note: { type: 'string' }, liteId: { type: 'string' }, acceptance: { type: 'string' }, resumeChunk: { type: 'string' }, userQuote: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } } }, additionalProperties: false },
       async execute(args: any, exec: any) {
         const { cwd, file, sf, sub } = ctxOf(exec)
         if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
@@ -165,6 +166,18 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           const state = store.readPlan(file)
           const rt = store.readRuntime(sf)
           if (args.liteId !== undefined && args.acceptance !== undefined) return fail('LITE_ACCEPTANCE_FROZEN', 'lite 验收已冻结，只能追加证据。')
+          if (args.resumeChunk !== undefined) {
+            const quote = String(args.userQuote ?? '')
+            if (!host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('RESUME_NO_USER_EVIDENCE', '恢复暂停块必须用户原话证据。')
+            const c = state.chunks.find((x) => x.id === args.resumeChunk)
+            if (c === undefined || (c.status !== 'blocked' && c.status !== 'partial')) return fail('NOT_RESUMABLE', '块不在 blocked/partial 态。')
+            c.status = 'active'
+            c.repairCount = rt.repairs[c.id] ?? 0
+            if (state.meta.status === 'blocked') state.meta.status = 'executing'
+            state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：用户确认恢复块 ' + c.id)
+            store.savePlan(file, state)
+            return ok('块 ' + c.id + ' 已恢复（自修计数保留）。')
+          }
           if (args.note !== undefined) state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：' + String(args.note))
           store.savePlan(file, state)
           return ok('已留痕。')
@@ -185,6 +198,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (!gate.ok) return fail(gate.code!, '启动被拒：' + gate.code)
           const chunk = state.chunks.find((c) => c.id === args.id)!
           chunk.status = 'active'
+          chunk.repairCount = rt.repairs[chunk.id] ?? 0
           state.meta.status = 'executing'
           rt.frozen[chunk.id] = { acceptance: chunk.acceptance, scope: JSON.stringify(chunk.scope), baseline: snapshot(cwd) }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
@@ -204,7 +218,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           chunk.status = 'verifying'
           const frozen = rt.frozen[chunk.id]
           if (frozen !== undefined && (chunk.acceptance !== frozen.acceptance || JSON.stringify(chunk.scope) !== frozen.scope)) return fail('SCOPE_OR_ACCEPTANCE_MUTATION', '不得降低验收或扩大范围以通过验证。')
-          const sc = checkScope(cwd, chunk.scope.allow, chunk.scope.exceptions, chunk.scope.forbidden)
+          const sc = checkScope(cwd, chunk.scope.allow, chunk.scope.exceptions, chunk.scope.forbidden, frozen?.baseline ?? null)
           if (sc.unverified) rt.scopeCheck[chunk.id] = 'unverified'
           else if (sc.outOfScope.length > 0 || sc.deleted.length > 0) {
             chunk.status = 'blocked'; state.meta.status = 'blocked'
@@ -214,7 +228,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           let rec
           if (args.verify !== undefined && allowVerify) {
             const vr = await verify.runVerify(args.verify, cwd)
-            if (!vr.ok) { chunk.status = 'active'; chunk.repairCount += 1; store.savePlan(file, state); return fail('VERIFY_FAILED', vr.message ?? '验收命令失败') }
+            if (!vr.ok) { rt.repairs[chunk.id] = (rt.repairs[chunk.id] ?? 0) + 1; chunk.repairCount = rt.repairs[chunk.id]; if (chunk.repairCount > 2) { chunk.status = 'blocked'; state.meta.status = 'blocked' } else chunk.status = 'active'; store.savePlan(file, state); store.saveRuntime(sf, rt); return fail('VERIFY_FAILED', vr.message ?? '验收命令失败') }
             rec = classify({ summary: vr.evidence ?? '', exitCode: 0, argv: [args.verify.command, ...(args.verify.args ?? [])] }, rt.assemblyStep)
           } else if (!sc.unverified) {
             rec = classify({ summary: '范围比对通过（插件计算）', pluginComputed: true }, rt.assemblyStep)
@@ -223,7 +237,8 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           }
           chunk.evidence.push(rec)
           if (args.result === 'fail') {
-            chunk.repairCount += 1
+            rt.repairs[chunk.id] = (rt.repairs[chunk.id] ?? 0) + 1
+            chunk.repairCount = rt.repairs[chunk.id]
             if (chunk.repairCount > 2) { chunk.status = 'blocked'; state.meta.status = 'blocked' } else chunk.status = 'active'
             store.savePlan(file, state); store.saveRuntime(sf, rt)
             return ok('自验失败，自修计数 ' + chunk.repairCount + '。')
@@ -255,7 +270,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
         const { cwd, sub } = ctxOf(exec)
         if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
         if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能导入。')
-        const sid = host.sessionKey(exec)
+        const sid = host.sessionKey(exec?.agent)
         const legacyPath = typeof args.path === 'string' && args.path !== '' ? args.path : join(cwd, '.agentmd', 'session-' + sid + '.md')
         if (!existsSync(legacyPath)) return fail('LEGACY_NOT_FOUND', '未找到旧文件：' + legacyPath)
         const constraints = importLegacyConstraints(readFileSync(legacyPath, 'utf8'))

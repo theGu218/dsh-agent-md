@@ -93,7 +93,7 @@ export function parsePlan(md: string): PlanState {
     if (section === '分块计划' || section === '已完成待清理（w0）') {
       const cm = /^- \[( |x)\] (\S+) (.*?) <!--c:(\S+) w(\d) status=([\w-]+)([^>]*)-->/.exec(line)
       if (cm) {
-        curChunk = { id: cm[4], title: cm[3].trim(), weight: weight(Number(cm[5])), status: cm[6] as ChunkStatus, acceptance: '', scope: { allow: [], exceptions: [], forbidden: [] }, deps: [], evidence: [], repairCount: 0 }
+        curChunk = { id: cm[4], title: cm[3].trim(), weight: weight(Number(cm[5])), status: cm[6] as ChunkStatus, acceptance: '', scope: { allow: [], exceptions: [], forbidden: [] }, deps: [], evidence: [], repairCount: num(cm[7], 'repairs', 0) }
         const rest = cm[7]
         if (flag(rest, 'cleanupStep')) (curChunk as Chunk & { cleanupStep?: number }).cleanupStep = num(rest, 'cleanupStep', 0)
         state.chunks.push(curChunk)
@@ -157,7 +157,7 @@ function metaLine(m: PlanMeta): string {
 }
 function chunkLines(c: Chunk): string[] {
   const box = c.status === 'done' || c.status === 'done-unverified' || c.weight === 0 ? 'x' : ' '
-  let meta = '<!--c:' + c.id + ' w' + c.weight + ' status=' + c.status
+  let meta = '<!--c:' + c.id + ' w' + c.weight + ' status=' + c.status + (c.repairCount > 0 ? ' repairs=' + c.repairCount : '')
   const cs = (c as Chunk & { cleanupStep?: number }).cleanupStep
   if (cs !== undefined) meta += ' cleanupStep=' + cs
   meta += '-->'

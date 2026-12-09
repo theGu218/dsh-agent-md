@@ -14,3 +14,4 @@ CODE_REVIEW.md
 dist/
 *.lock
 PROBE-PLAN.md
+.planmd/
