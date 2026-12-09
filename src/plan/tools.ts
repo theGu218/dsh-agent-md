@@ -92,6 +92,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
             if (activeChunk(state) !== undefined) return fail('LITE_BLOCKED_BY_ACTIVE_CHUNK', '存在活动块，lite 被拒绝。')
             if (rt.liteStats.files.length > liteFileLimit) return fail('LITE_FORCE_FULL', 'lite 累计影响文件超限，必须 full。')
             const quote = String(args.userQuote ?? '')
+            if (quote.trim() === '') return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据（空 quote 拒绝）。')
             if (!host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据。')
             state.liteRecords.push({ id: newId(), goal: String(args.goal ?? ''), acceptance: String(args.acceptance ?? ''), approvalQuote: quote, evidence: [], atStep: rt.assemblyStep })
             rt.liteStats.count += 1
@@ -127,6 +128,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (rt.proposed === null) return fail('NO_PROPOSAL', '无草案记录。')
           if (state.meta.planVersion !== rt.proposed.planVersion || state.meta.planHash !== rt.proposed.planHash) return fail('APPROVE_VERSION_STALE', '计划已变更，旧批准失效。')
           const quote = String(args.quote ?? '').trim()
+          if (quote === '') return fail('APPROVE_EMPTY_QUOTE', '批准原话不能为空。')
           const hit = host.userMessages(exec?.agent).some((m) => m.step > rt.proposed!.step && m.text.includes(quote))
           if (!hit) return fail('APPROVE_SOURCE_NOT_USER', '批准原话必须来自草案之后的真实用户消息。')
           state.meta.status = nextPlanStatus('proposed', 'approve')!
@@ -168,6 +170,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (args.liteId !== undefined && args.acceptance !== undefined) return fail('LITE_ACCEPTANCE_FROZEN', 'lite 验收已冻结，只能追加证据。')
           if (args.resumeChunk !== undefined) {
             const quote = String(args.userQuote ?? '')
+            if (quote.trim() === '') return fail('RESUME_NO_USER_EVIDENCE', '恢复暂停块必须用户原话证据（空 quote 拒绝）。')
             if (!host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('RESUME_NO_USER_EVIDENCE', '恢复暂停块必须用户原话证据。')
             const c = state.chunks.find((x) => x.id === args.resumeChunk)
             if (c === undefined || (c.status !== 'blocked' && c.status !== 'partial')) return fail('NOT_RESUMABLE', '块不在 blocked/partial 态。')
