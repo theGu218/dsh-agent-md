@@ -1,18 +1,18 @@
 # dsh-plan-md 交接文档
 
 日期：2026-12-09（v1.0.0 发布更新）
-状态：v1.0.0 已发布（工程收尾版）；门禁修复方案讨论中，见 `docs/superpowers/specs/2026-12-09-v1.0.x-fix-proposals.md`。
+状态：v1.0.1 已发布（低风险加固：P0-1/P0-3/P1-4/P2-1/P2-4）；1.1.0 行为变更包方案已确认待实施，见 `docs/superpowers/specs/2026-12-09-v1.0.x-fix-proposals.md`。
 
 ## 1. 项目现状
 
 - 项目由 dsh-agent-md（会话记忆插件）重构为 **dsh-plan-md（执行合同插件）**。
-- npm：`@thegu218/dsh-plan-md@1.0.0` 已发布；旧包 `@thegu218/dsh-agent-md` 已 deprecated。
-- tag：`plan-md-v1.0.0`（新 tag 统一加 `plan-md-` 前缀）；里程碑 GitHub Release 已发。
+- npm：`@thegu218/dsh-plan-md@1.0.1` 已发布；旧包 `@thegu218/dsh-agent-md` 已 deprecated。
+- tag：`plan-md-v1.0.1`（新 tag 统一加 `plan-md-` 前缀）；里程碑 GitHub Release：plan-md-v1.0.0（1.0.1 为补丁版，不发 Release）。
 - 仓库已改名 `theGu218/dsh-plan-md`；本地 remote、package.json repository/homepage/bugs、package-lock 均已同步。
 - CI：GitHub Actions ubuntu+windows 全绿；测试 = 52 项 plan（node:test）。
 - 入口：`dist/index.js` 导出 plan 插件（name=dsh-plan-md，工具 planmd_*，目录 .planmd/）。
 - **旧实现已于 1.0.0 退役**：legacy-index 与 clock/host/render/rules/scoring/store/tools 已删，旧冒烟移除；保留 `src/format.ts` + `src/types.ts`（import_legacy 必需）与 `src/util.ts` + `src/verify.ts`（新实现复用）。
-- 功能与 0.1.0 相同；已知门禁缺口如实记录于 CHANGELOG [1.0.0] Known issues，修复待方案确认。
+- 1.0.1 已修复空 quote / manual 伪造 / 无锁写；剩余缺口见 CHANGELOG [1.0.0] Known issues 与方案讨论稿，将在 1.1.0 修复。
 
 ## 2. 必读文档（按优先级）
 
@@ -36,7 +36,7 @@
 - w0 观察期默认 10 步，清理留 tombstone；w4/lock 不自动删。
 - lite：活动块排斥、累计文件 >4 强制 full、验收冻结。
 - 子代理仅 planmd_read。
-- ⚠ 上述部分门禁存在实现缺口（空 quote / 时序量纲 / manual 伪造 / 矩阵未接线 / lite 统计未接线 / reopen 无入口 / 无锁写），详见 CHANGELOG 与方案讨论稿。
+- ⚠ 剩余门禁缺口（时序量纲 / 矩阵未接线 / lite 统计未接线 / reopen 无入口）将在 1.1.0 修复；空 quote / manual 伪造 / 无锁写已于 1.0.1 修复。详见 CHANGELOG 与方案讨论稿。
 
 ## 4. 约定
 
@@ -56,10 +56,10 @@
    dsh plugin --profile desktop add @thegu218/dsh-plan-md
    ```
 
-## 6. 下一步（待用户挑选方案）
+## 6. 下一步（方案已确认，按节奏实施）
 
-见方案讨论稿决策清单。建议节奏：
-- 1.0.1：低风险加固（空 quote 拒绝、manual 信任边界、无锁写修复）。
+见方案讨论稿决策清单。节奏：
+- ✅ 1.0.1：低风险加固（空 quote 拒绝、manual 信任边界、无锁写修复、CI 打包验证、禁止动作说明）已发布。
 - 1.1.0：行为变更（时序基准、状态机接线、lite 统计/reopen），需真实宿主 E2E 背书。
 - 1.2.0：CI 方案 B（确定性 provider + headless E2E）+ 可观测性/注入优化。
 

@@ -2,6 +2,28 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.1] - 2026-12-09
+
+### Fixed
+
+- **P0-1**：approve / lite / resume 拒绝空 quote（APPROVE_EMPTY_QUOTE / LITE_NO_USER_EVIDENCE / RESUME_NO_USER_EVIDENCE），堵住空字符串绕过用户证据门禁。
+- **P0-3**：工具层一律拒绝 source=manual 参数（MANUAL_SOURCE_RESERVED）；manual 仅认装配期外部修改检测路径，防模型冒充用户手改伪造 w4（设计稿 §5.2-10）。
+- **P1-4**：装配维护写入与 planmd_read 读取记录加锁（同步试锁：锁忙时只渲染不落盘，维护推迟到下次装配），消除无锁写丢更新（设计稿 §6.1）。
+
+### Added
+
+- **P2-1**：CI 新增 pack job：npm pack → 临时目录安装 tarball → 断言入口导出与 cordis.patch.yml / locale / icon 齐全（设计稿 §11 打包层）。
+- 新增 3 项负例/边界测试（空 quote、manual 伪造、装配锁忙跳过），共 55 项。
+
+### Docs
+
+- **P2-4**：README 与设计稿 §4.5-6 明确「禁止动作」检测边界：仅文件删除自动检测，其余语义动作为提示级。
+- 设计稿修订记录 final-2。
+
+### Notes
+
+- 本版为低风险加固。时序量纲（P0-2）、状态机接线（P1-1）、lite 统计（P1-2）、reopen（P1-3）等将在真实宿主 E2E 验证后以 1.1.0 发布。
+
 ## [1.0.0] - 2026-12-09
 
 ### Changed
