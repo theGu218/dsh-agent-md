@@ -75,6 +75,7 @@ export interface LiteRecord {
   approvalQuote: string
   evidence: EvidenceRecord[]
   atStep: number
+  files: string[]
 }
 
 /** 计划元数据；planId/version/hash 契约绑定，status/mode/assemblyStep 运行区。 */

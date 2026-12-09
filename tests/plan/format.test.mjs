@@ -11,7 +11,7 @@ function sample() {
   s.constraints = [{ id: 'r1', text: '每窗口独立', weight: 4, lock: true, reason: '', source: 'user', quote: '一定要独立' }]
   s.assumptions = [{ id: 'a1', text: '默认兼容' }]
   s.chunks = [{ id: 'c1', title: '状态机', weight: 3, status: 'pending', acceptance: '未批准不能执行', scope: { allow: ['src/plan/**'], exceptions: ['package-lock.json'], forbidden: ['删除文件'] }, deps: [], evidence: [{ level: 'L2', summary: 'npm test 42 passed', exitCode: 0, atStep: 6 }], repairCount: 0 }]
-  s.liteRecords = [{ id: 'l1', goal: '改错别字', acceptance: '错字消失', approvalQuote: '改吧', evidence: [], atStep: 9 }]
+  s.liteRecords = [{ id: 'l1', goal: '改错别字', acceptance: '错字消失', approvalQuote: '改吧', evidence: [], atStep: 9, files: [] }]
   s.changeLog = ['assemblyStep 12：生成草案']
   return s
 }

@@ -327,3 +327,39 @@ test('P2-2 diag 落盘且 planmd_read 可见', async () => {
   assert.ok(r.message.includes('近期诊断'))
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P1-2 lite 自验：累计影响文件统计', async () => {
+  const h = harness()
+  gitInit(h.dir)
+  assert.equal((await h.call('planmd_propose', { mode: 'lite', goal: '小改', acceptance: 'a', userQuote: '可以，按这个做', files: ['a.txt'] })).ok, true)
+  const lid = h.store.readPlan(h.store.planFile(h.dir, 's')).liteRecords[0].id
+  writeFileSync(join(h.dir, 'a.txt'), 'x')
+  assert.equal((await h.call('planmd_verify_chunk', { id: lid, result: 'pass', liteId: lid })).ok, true)
+  const rt = h.store.readRuntime(h.store.stateFile(h.dir, 's'))
+  assert.ok(rt.liteStats.files.includes('a.txt'))
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('P1-2 lite 超范围升级 full（G16）', async () => {
+  const h = harness()
+  gitInit(h.dir)
+  await h.call('planmd_propose', { mode: 'lite', goal: '小改', acceptance: 'a', userQuote: '可以，按这个做', files: ['a.txt'] })
+  const lid = h.store.readPlan(h.store.planFile(h.dir, 's')).liteRecords[0].id
+  writeFileSync(join(h.dir, 'b.txt'), 'x')
+  assert.equal((await h.call('planmd_verify_chunk', { id: lid, result: 'pass', liteId: lid })).code, 'LITE_SCOPE_EXCEEDED')
+  const s = h.store.readPlan(h.store.planFile(h.dir, 's'))
+  assert.equal(s.meta.mode, 'full')
+  assert.equal(s.meta.status, 'proposed')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('P1-2 lite 累计超限强制 full（G20）', async () => {
+  const h = harness()
+  gitInit(h.dir)
+  const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt']
+  await h.call('planmd_propose', { mode: 'lite', goal: 'g', acceptance: 'a', userQuote: '可以，按这个做', files })
+  const lid = h.store.readPlan(h.store.planFile(h.dir, 's')).liteRecords[0].id
+  for (const f of files) writeFileSync(join(h.dir, f), 'x')
+  assert.equal((await h.call('planmd_verify_chunk', { id: lid, result: 'pass', liteId: lid })).code, 'LITE_FORCE_FULL')
+  rmSync(h.dir, { recursive: true, force: true })
+})

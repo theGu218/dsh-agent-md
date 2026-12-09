@@ -18,8 +18,8 @@ export function cleanupW0(state: PlanState, rt: RuntimeState, step: number): str
   const keep: Chunk[] = []
   for (const c of state.chunks) {
     const due = c.weight === 0 && c.cleanupStep !== undefined && step >= c.cleanupStep
-    const referenced = (rt.liteStats.files ?? []).includes(c.id)
-    if (due && !c.protected && !referenced && c.status === 'done') {
+    // 「最近引用」保护暂缓：缺少可靠引用源（liteStats.files 是文件路径，不得与块 id 混比），见设计稿 §5.5。
+    if (due && !c.protected && c.status === 'done') {
       const ev = c.evidence[c.evidence.length - 1]
       state.changeLog.push(c.id + ' 已清理：完成于 assemblyStep ' + (ev?.atStep ?? '?') + '，清理于 assemblyStep ' + step + '，证据摘要：' + (ev?.summary ?? '无'))
       removed.push(c.id)

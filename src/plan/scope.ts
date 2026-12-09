@@ -33,10 +33,10 @@ function statusMap(status: string): Map<string, string> {
 }
 
 /** 范围比对（基线差量）：只检查启动后新增/变化的文件；非 git 降级 unverified。 */
-export function checkScope(cwd: string, allow: string[], exceptions: string[], forbidden: string[], baseline: string | null): { outOfScope: string[], deleted: string[], unverified: boolean } {
-  if (baseline === null) return { outOfScope: [], deleted: [], unverified: true }
+export function checkScope(cwd: string, allow: string[], exceptions: string[], forbidden: string[], baseline: string | null): { outOfScope: string[], deleted: string[], changed: string[], unverified: boolean } {
+  if (baseline === null) return { outOfScope: [], deleted: [], changed: [], unverified: true }
   let current: string
-  try { current = execFileSync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8' }) } catch { return { outOfScope: [], deleted: [], unverified: true } }
+  try { current = execFileSync('git', ['status', '--porcelain'], { cwd, encoding: 'utf8' }) } catch { return { outOfScope: [], deleted: [], changed: [], unverified: true } }
   const base = statusMap(baseline.includes('\n') ? baseline.slice(baseline.indexOf('\n') + 1) : '')
   const now = statusMap(current)
   const delta: string[] = []
@@ -47,5 +47,5 @@ export function checkScope(cwd: string, allow: string[], exceptions: string[], f
     if (forbidden.includes('删除文件') && /^( D|D |AD)/.test(code)) deleted.push(f)
   }
   const outOfScope = delta.filter((f) => !allow.some((g) => globMatch(f, g)) && !exceptions.some((g) => globMatch(f, g)))
-  return { outOfScope, deleted, unverified: false }
+  return { outOfScope, deleted, changed: delta, unverified: false }
 }

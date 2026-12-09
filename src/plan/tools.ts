@@ -110,7 +110,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           return ok(serializePlan(state) + diagText)
         })
       } },
-    { name: 'planmd_propose', description: '创建/更新计划草案；mode=full/lite；契约变更触发重新批准。', parameters: { type: 'object', properties: { mode: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, nonGoals: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } }, assumptions: { type: 'array', items: { type: 'object' } }, openQuestions: { type: 'array', items: { type: 'string' } }, chunks: { type: 'array', items: { type: 'object' } }, userQuote: { type: 'string' }, acceptance: { type: 'string' } }, additionalProperties: false },
+    { name: 'planmd_propose', description: '创建/更新计划草案；mode=full/lite；契约变更触发重新批准。', parameters: { type: 'object', properties: { mode: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, nonGoals: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } }, assumptions: { type: 'array', items: { type: 'object' } }, openQuestions: { type: 'array', items: { type: 'string' } }, chunks: { type: 'array', items: { type: 'object' } }, userQuote: { type: 'string' }, acceptance: { type: 'string' }, files: { type: 'array', items: { type: 'string' } } }, additionalProperties: false },
       async execute(args: any, exec: any) {
         const { cwd, file, sf, sub } = ctxOf(exec)
         if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
@@ -125,7 +125,10 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
             const quote = String(args.userQuote ?? '')
             if (quote.trim() === '') return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据（空 quote 拒绝）。')
             if (!host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据。')
-            state.liteRecords.push({ id: newId(), goal: String(args.goal ?? ''), acceptance: String(args.acceptance ?? ''), approvalQuote: quote, evidence: [], atStep: rt.assemblyStep })
+            const declared = Array.isArray(args.files) ? args.files.map(String) : []
+            const liteRec = { id: newId(), goal: String(args.goal ?? ''), acceptance: String(args.acceptance ?? ''), approvalQuote: quote, evidence: [], atStep: rt.assemblyStep, files: declared }
+            state.liteRecords.push(liteRec)
+            rt.frozen['lite:' + liteRec.id] = { acceptance: liteRec.acceptance, scope: JSON.stringify(declared), baseline: snapshot(cwd) }
             rt.liteStats.count += 1
             planEvent(state, 'lite-approve'); state.meta.mode = 'lite'
             store.savePlan(file, state); store.saveRuntime(sf, rt)
@@ -251,7 +254,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           return ok('块 ' + chunk.id + ' 已启动，基线已记录。')
         })
       } },
-    { name: 'planmd_verify_chunk', description: '自验：范围基线比对+证据分级；L1/L2 可 done，纯 L3 为 done-unverified。', parameters: { type: 'object', properties: { id: { type: 'string' }, summary: { type: 'string' }, result: { type: 'string' }, verify: { type: 'object' } }, required: ['id', 'result'], additionalProperties: false },
+    { name: 'planmd_verify_chunk', description: '自验：范围基线比对+证据分级；L1/L2 可 done，纯 L3 为 done-unverified。', parameters: { type: 'object', properties: { id: { type: 'string' }, liteId: { type: 'string' }, summary: { type: 'string' }, result: { type: 'string' }, verify: { type: 'object' } }, required: [], additionalProperties: false },
       async execute(args: any, exec: any) {
         const { cwd, file, sf, sub } = ctxOf(exec)
         if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
@@ -259,6 +262,42 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
         return store.withFileLock(file, async () => {
           const state = store.readPlan(file)
           const rt = store.readRuntime(sf)
+          if (args.liteId !== undefined) {
+            const rec = state.liteRecords.find((r) => r.id === String(args.liteId))
+            if (rec === undefined) return fail('LITE_NOT_FOUND', 'lite 记录不存在。')
+            const lf = rt.frozen['lite:' + rec.id]
+            const sc = checkScope(cwd, rec.files ?? [], [], [], lf?.baseline ?? null)
+            if (!sc.unverified) {
+              for (const f of sc.changed) if (!rt.liteStats.files.includes(f)) rt.liteStats.files.push(f)
+              if (sc.outOfScope.length > 0 || sc.deleted.length > 0) {
+                pushDiag(rt, rt.assemblyStep, 'LITE_SCOPE_EXCEEDED：' + sc.outOfScope.join(',') + ' 删除：' + sc.deleted.join(','))
+                state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：lite 超范围/不可逆，升级 full（' + rec.id + '）')
+                routeDraft(state, 'proposed'); state.meta.mode = 'full'
+                store.savePlan(file, state); store.saveRuntime(sf, rt)
+                return fail('LITE_SCOPE_EXCEEDED', '超出 lite 声明范围，已升级 full，需重新批准。')
+              }
+              if (rt.liteStats.files.length > liteFileLimit) {
+                pushDiag(rt, rt.assemblyStep, 'LITE_FORCE_FULL：累计 ' + rt.liteStats.files.length)
+                state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：lite 累计影响文件超限，升级 full')
+                routeDraft(state, 'proposed'); state.meta.mode = 'full'
+                store.savePlan(file, state); store.saveRuntime(sf, rt)
+                return fail('LITE_FORCE_FULL', 'lite 累计影响文件超限，已升级 full，需重新批准。')
+              }
+            } else { rt.scopeCheck['lite:' + rec.id] = 'unverified' }
+            let lrec
+            if (args.verify !== undefined && allowVerify) {
+              const vr = await verify.runVerify(args.verify, cwd)
+              if (!vr.ok) { pushDiag(rt, rt.assemblyStep, 'LITE_VERIFY_FAILED'); store.saveRuntime(sf, rt); return fail('LITE_VERIFY_FAILED', vr.message ?? '验收命令失败') }
+              lrec = classify({ summary: vr.evidence ?? '', exitCode: 0, argv: [args.verify.command, ...(args.verify.args ?? [])] }, rt.assemblyStep)
+            } else if (!sc.unverified) {
+              lrec = classify({ summary: '范围比对通过（插件计算）', pluginComputed: true }, rt.assemblyStep)
+            } else {
+              lrec = classify({ summary: String(args.summary ?? '') }, rt.assemblyStep)
+            }
+            rec.evidence.push(lrec)
+            store.savePlan(file, state); store.saveRuntime(sf, rt)
+            return ok('lite 记录 ' + rec.id + ' 已验证（' + lrec.level + '，累计影响文件 ' + rt.liteStats.files.length + '）。')
+          }
           const chunk = state.chunks.find((c) => c.id === args.id)
           if (chunk === undefined || (chunk.status !== 'active' && chunk.status !== 'verifying')) return fail('NOT_ACTIVE', '块不在活动/验证态。')
           chunkEvent(chunk, 'verify')

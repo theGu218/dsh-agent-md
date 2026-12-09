@@ -118,9 +118,11 @@ export function parsePlan(md: string): PlanState {
       continue
     }
     if (section === '轻量任务记录') {
-      const lm = /^- (.*?) <!--l:(\S+) step=(\d+)-->/.exec(line)
+      const lm = /^- (.*?) <!--l:(\S+) step=(\d+)([^>]*)-->/.exec(line)
       if (lm) {
-        curLite = { id: lm[2], goal: lm[1].trim(), acceptance: '', approvalQuote: '', evidence: [], atStep: Number(lm[3]) }
+        curLite = { id: lm[2], goal: lm[1].trim(), acceptance: '', approvalQuote: '', evidence: [], atStep: Number(lm[3]), files: [] }
+        const fm = /files=([^ ]+)/.exec(lm[4])
+        if (fm) curLite.files = fm[1].split(',').filter(Boolean)
         state.liteRecords.push(curLite)
         continue
       }
@@ -193,7 +195,7 @@ export function serializePlan(state: PlanState): string {
   const w0 = state.chunks.filter((c) => c.weight === 0)
   sec('分块计划', active.flatMap(chunkLines))
   sec('已完成待清理（w0）', w0.flatMap(chunkLines))
-  sec('轻量任务记录', state.liteRecords.flatMap((l) => ['- ' + l.goal + ' <!--l:' + l.id + ' step=' + l.atStep + '-->', '  验收：' + l.acceptance, '  批准：' + l.approvalQuote]))
+  sec('轻量任务记录', state.liteRecords.flatMap((l) => ['- ' + l.goal + ' <!--l:' + l.id + ' step=' + l.atStep + (l.files && l.files.length > 0 ? ' files=' + l.files.join(',') : '') + '-->', '  验收：' + l.acceptance, '  批准：' + l.approvalQuote]))
   const ev: string[] = []
   for (const c of state.chunks) for (const e of c.evidence) ev.push(evidenceLine(c.id, e))
   for (const l of state.liteRecords) for (const e of l.evidence) ev.push(evidenceLine(l.id, e))
