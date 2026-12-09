@@ -61,6 +61,10 @@ export interface Chunk {
   deps: string[]
   evidence: EvidenceRecord[]
   repairCount: number
+  /** w0 运行区：清理到期步、原权重、保护标记。 */
+  cleanupStep?: number
+  prevWeight?: Weight
+  protected?: boolean
 }
 
 /** 轻量任务记录；运行区，验收写入后冻结（spec T2）。 */
