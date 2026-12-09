@@ -4,7 +4,7 @@ import type { PlanState, Constraint, Chunk, Weight } from './types.js'
 import { activeChunk, canStartChunk, nextPlanStatus, nextChunkStatus } from './state.js'
 import { validateWeight, modelCanDowngrade } from './weights.js'
 import { withContractVersion, contractHash } from './contract.js'
-import { enterW0 } from './lifecycle.js'
+import { enterW0, reopenW0 } from './lifecycle.js'
 import { classify, hasObjective } from './evidence.js'
 import { snapshot, checkScope } from './scope.js'
 import { serializePlan } from './format.js'
@@ -189,7 +189,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           return ok('契约已修订（v' + state.meta.planVersion + '），需重新批准。')
         })
       } },
-    { name: 'planmd_update', description: '非关键区留痕；关键区变更必须 revise；lite 验收冻结。', parameters: { type: 'object', properties: { note: { type: 'string' }, liteId: { type: 'string' }, acceptance: { type: 'string' }, resumeChunk: { type: 'string' }, userQuote: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } } }, additionalProperties: false },
+    { name: 'planmd_update', description: '非关键区留痕；关键区变更必须 revise；lite 验收冻结。', parameters: { type: 'object', properties: { note: { type: 'string' }, liteId: { type: 'string' }, acceptance: { type: 'string' }, resumeChunk: { type: 'string' }, reopenChunk: { type: 'string' }, userQuote: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } } }, additionalProperties: false },
       async execute(args: any, exec: any) {
         const { cwd, file, sf, sub } = ctxOf(exec)
         if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
@@ -211,6 +211,16 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
             state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：用户确认恢复块 ' + c.id)
             store.savePlan(file, state)
             return ok('块 ' + c.id + ' 已恢复（自修计数保留）。')
+          }
+          if (args.reopenChunk !== undefined) {
+            const quote = String(args.userQuote ?? '')
+            if (quote.trim() === '' || !host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('REOPEN_NO_USER_EVIDENCE', 'reopen 必须用户原话证据。')
+            const c = reopenW0(state, String(args.reopenChunk))
+            if (c === null) return fail('REOPEN_NOT_AVAILABLE', '该项不是 w0 或已清理只剩 tombstone；请基于 tombstone 新建块（propose/revise）。')
+            if (state.meta.status === 'completed') planEvent(state, 'reopen')
+            state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：用户 reopen 块 ' + c.id)
+            store.savePlan(file, state)
+            return ok('块 ' + c.id + ' 已重新打开（权重恢复 ' + c.weight + '，观察期清零）。')
           }
           if (args.note !== undefined) state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：' + String(args.note))
           store.savePlan(file, state)

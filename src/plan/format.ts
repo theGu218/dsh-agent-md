@@ -96,6 +96,8 @@ export function parsePlan(md: string): PlanState {
         curChunk = { id: cm[4], title: cm[3].trim(), weight: weight(Number(cm[5])), status: cm[6] as ChunkStatus, acceptance: '', scope: { allow: [], exceptions: [], forbidden: [] }, deps: [], evidence: [], repairCount: num(cm[7], 'repairs', 0) }
         const rest = cm[7]
         if (flag(rest, 'cleanupStep')) (curChunk as Chunk & { cleanupStep?: number }).cleanupStep = num(rest, 'cleanupStep', 0)
+        if (/prevWeight=\d/.test(rest)) (curChunk as Chunk & { prevWeight?: Weight }).prevWeight = weight(num(rest, 'prevWeight', 1))
+        if (flag(rest, 'protected')) (curChunk as Chunk & { protected?: boolean }).protected = true
         state.chunks.push(curChunk)
         continue
       }
@@ -160,6 +162,8 @@ function chunkLines(c: Chunk): string[] {
   let meta = '<!--c:' + c.id + ' w' + c.weight + ' status=' + c.status + (c.repairCount > 0 ? ' repairs=' + c.repairCount : '')
   const cs = (c as Chunk & { cleanupStep?: number }).cleanupStep
   if (cs !== undefined) meta += ' cleanupStep=' + cs
+  if (c.prevWeight !== undefined) meta += ' prevWeight=' + c.prevWeight
+  if (c.protected === true) meta += ' protected'
   meta += '-->'
   const out = ['- [' + box + '] ' + c.id + ' ' + c.title + ' ' + meta]
   if (c.acceptance) out.push('  验收：' + c.acceptance)
