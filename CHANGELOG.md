@@ -2,6 +2,35 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] - 2026-12-09
+
+### Fixed
+
+- **P0-2**：批准时序统一为事件 seq 基线（propose/revise 记录 seqBaseline，approve 要求 m.seq > 基线），基线不可用失败关闭（APPROVE_BASELINE_UNAVAILABLE）；修复事件 seq 与 assemblyStep 量纲混用导致的时序门禁失效开放（设计稿 §7.1）。
+- **P1-1**：计划/块状态机矩阵补全并强制接线（planEvent/chunkEvent），非法转移失败关闭；新增 lite-approve / external-edit / start 自环等事件；外部修改检测防重复变更记录（设计稿 §4.2）。
+- **P1-2**：lite 声明预期文件 + 基线快照；verify_chunk 支持 liteId 验证 lite 记录，累计实际影响文件入 liteStats，超范围/不可逆（G16）或累计超限（G20）升级 full；修复 lifecycle「最近引用」死检查。
+- **P1-3 附带**：prevWeight / protected 序列化往返丢失修复（reopen 恢复原权重的前提）。
+
+### Added
+
+- **P1-3**：planmd_update 新增 reopenChunk 入口（用户原话证据 + w0 恢复 + completed→executing；tombstone 项拒绝并提示新建）。
+- **P2-2**：关键事件 diag 有界落盘（最近 50 条），planmd_read 返回近期诊断。
+- **P0-4**：真实宿主 E2E 证据链入仓（docs/evidence/）+ 可复用脚本 tools/e2e/host-e2e.mjs，满足设计稿 §11.4 发布门禁。
+
+### Docs
+
+- 设计稿修订 final-3：§7.1 时序基准、§4.2 矩阵接线、§5.4 相关性暂缓、§5.5 最近引用暂缓、§7 lite 验证。
+- P2-3 相关性排序明确暂缓（relevance 参数保留不接线）。
+
+### Tests
+
+- 64 项 plan 测试全绿；CI ubuntu + windows + pack 三项绿。
+- 真实 DSH + 真实模型两轮 headless E2E：propose（seqBaseline=19 ≫ step=1）→ 恢复会话 approve→read→start→verify→completed，prevWeight=2、L1 证据活体通过。
+
+### Notes
+
+- 确定性 provider E2E（CI 方案 B，PR 级）仍为 1.2.0 增强项；本版发布门禁由发布前真实模型 E2E 满足。
+
 ## [1.0.1] - 2026-12-09
 
 ### Fixed
