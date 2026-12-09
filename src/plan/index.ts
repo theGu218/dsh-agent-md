@@ -10,6 +10,7 @@ import { renderInjection, renderProject } from './render.js'
 import { PLAN_RULES_TEXT } from './rules.js'
 import { contractHash } from './contract.js'
 import { cleanupW0 } from './lifecycle.js'
+import { nextPlanStatus } from './state.js'
 import { createVerify, DEFAULT_VERIFY_ALLOWLIST, DEFAULT_VERIFY_TIMEOUT } from '../verify.js'
 
 export const name = 'dsh-plan-md'
@@ -55,8 +56,8 @@ export function apply(ctx: any, config: any): void {
         if (!sub) rt.assemblyStep += 1
         let dirty = false
         // 外部契约修改检测（spec §6.3-6）：哈希不符 → 暂停并要求确认。
-        if (state.meta.planHash !== '' && contractHash(state) !== state.meta.planHash) {
-          state.meta.status = 'blocked'
+        if (state.meta.planHash !== '' && contractHash(state) !== state.meta.planHash && state.meta.status !== 'blocked') {
+          state.meta.status = nextPlanStatus(state.meta.status, 'external-edit') ?? 'blocked'
           state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：检测到工具外契约修改，暂停待确认')
           dirty = true
         }

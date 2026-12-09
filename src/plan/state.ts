@@ -2,14 +2,14 @@ import type { PlanState, PlanStatus, Chunk, ChunkStatus } from './types.js'
 
 /** 计划状态转换矩阵（spec §4.2）；非法转移返回 null。 */
 const PLAN_MATRIX: Record<PlanStatus, Partial<Record<string, PlanStatus>>> = {
-  none: { draft: 'clarifying', propose: 'proposed' },
-  clarifying: { propose: 'proposed' },
-  proposed: { approve: 'approved', ambiguity: 'clarifying' },
-  approved: { start: 'executing', 'contract-change': 'revising', 'lite-complete': 'completed' },
-  executing: { 'verify-pass': 'executing', complete: 'completed', 'contract-change': 'revising', ambiguity: 'clarifying', fail: 'blocked', 'user-change': 'blocked' },
-  revising: { 'revise-done': 'proposed', ambiguity: 'clarifying' },
-  blocked: { resume: 'executing', 'contract-change': 'revising', ambiguity: 'clarifying' },
-  completed: { reopen: 'executing', 'contract-change': 'revising' },
+  none: { draft: 'clarifying', propose: 'proposed', 'lite-approve': 'approved' },
+  clarifying: { propose: 'proposed', ambiguity: 'clarifying', 'lite-approve': 'approved', 'external-edit': 'blocked' },
+  proposed: { approve: 'approved', ambiguity: 'clarifying', propose: 'proposed', 'contract-change': 'revising', 'lite-approve': 'approved', 'external-edit': 'blocked' },
+  approved: { start: 'executing', 'contract-change': 'revising', 'lite-complete': 'completed', 'lite-approve': 'approved', 'external-edit': 'blocked' },
+  executing: { 'verify-pass': 'executing', start: 'executing', complete: 'completed', 'contract-change': 'revising', ambiguity: 'clarifying', fail: 'blocked', 'user-change': 'blocked', 'external-edit': 'blocked' },
+  revising: { 'revise-done': 'proposed', ambiguity: 'clarifying', 'external-edit': 'blocked' },
+  blocked: { resume: 'executing', 'contract-change': 'revising', ambiguity: 'clarifying', 'external-edit': 'blocked' },
+  completed: { reopen: 'executing', 'contract-change': 'revising', 'lite-approve': 'approved', 'external-edit': 'blocked' },
 }
 export function nextPlanStatus(current: PlanStatus, event: string): PlanStatus | null {
   return PLAN_MATRIX[current]?.[event] ?? null
@@ -19,7 +19,7 @@ export function nextPlanStatus(current: PlanStatus, event: string): PlanStatus |
 const CHUNK_MATRIX: Record<ChunkStatus, Partial<Record<string, ChunkStatus>>> = {
   pending: { start: 'active', skip: 'skipped' },
   active: { verify: 'verifying', interrupt: 'partial', fail: 'blocked' },
-  verifying: { pass: 'done', unverified: 'done-unverified', repair: 'active', fail: 'blocked', interrupt: 'partial' },
+  verifying: { verify: 'verifying', pass: 'done', unverified: 'done-unverified', repair: 'active', fail: 'blocked', interrupt: 'partial' },
   done: { reopen: 'pending' },
   'done-unverified': { reopen: 'pending', verify: 'verifying' },
   partial: { resume: 'active', discard: 'pending', skip: 'skipped' },

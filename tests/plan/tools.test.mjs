@@ -268,3 +268,33 @@ test('P0-2 基线不可用失败关闭', async () => {
   assert.equal((await h.call('planmd_approve', { quote: '可以，按这个做' })).code, 'APPROVE_BASELINE_UNAVAILABLE')
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P1-1 lite 状态门禁：executing 拒绝 lite', async () => {
+  const h = harness()
+  const two = { goal: ['g'], chunks: [
+    { id: 'c1', title: 'a', weight: 2, acceptance: 'a', scope: { allow: [], exceptions: [], forbidden: [] }, deps: [] },
+    { id: 'c2', title: 'b', weight: 2, acceptance: 'b', scope: { allow: [], exceptions: [], forbidden: [] }, deps: [] }] }
+  await h.call('planmd_propose', two)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  await h.call('planmd_start_chunk', { id: 'c1' })
+  await h.call('planmd_verify_chunk', { id: 'c1', result: 'pass', summary: '自述完成' })
+  assert.equal((await h.call('planmd_propose', { mode: 'lite', goal: '小改', acceptance: 'a', userQuote: '可以，按这个做' })).code, 'LITE_STATUS_INVALID')
+  assert.equal((await h.call('planmd_start_chunk', { id: 'c2' })).ok, true)
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('P1-1 executing 中 revise 经 revising 回到 proposed', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  await h.call('planmd_start_chunk', { id: 'c1' })
+  const before = h.store.readPlan(h.store.planFile(h.dir, 's')).meta.planVersion
+  const r = await h.call('planmd_revise', { reason: '调整', goal: ['新目标'] })
+  assert.equal(r.ok, true)
+  const s = h.store.readPlan(h.store.planFile(h.dir, 's'))
+  assert.equal(s.meta.status, 'proposed')
+  assert.ok(s.meta.planVersion > before)
+  rmSync(h.dir, { recursive: true, force: true })
+})

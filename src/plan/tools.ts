@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { PlanStore } from './store.js'
 import type { PlanState, Constraint, Chunk, Weight } from './types.js'
-import { activeChunk, canStartChunk, nextPlanStatus } from './state.js'
+import { activeChunk, canStartChunk, nextPlanStatus, nextChunkStatus } from './state.js'
 import { validateWeight, modelCanDowngrade } from './weights.js'
 import { withContractVersion, contractHash } from './contract.js'
 import { enterW0 } from './lifecycle.js'
@@ -32,6 +32,30 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
     const cwd = host.cwdOf(agent)
     const sid = host.sessionKey(agent)
     return { cwd, file: store.planFile(cwd, sid), sf: store.stateFile(cwd, sid), sub: host.isSubagent(agent) }
+  }
+  /** 计划状态经矩阵转移；非法转移失败关闭（抛错，锁释放）。 */
+  function planEvent(state: PlanState, event: string): void {
+    const next = nextPlanStatus(state.meta.status, event)
+    if (next === null) throw new Error('ILLEGAL_PLAN_TRANSITION: ' + state.meta.status + ' +' + event)
+    state.meta.status = next
+  }
+  function chunkEvent(chunk: Chunk, event: string): void {
+    const next = nextChunkStatus(chunk.status, event)
+    if (next === null) throw new Error('ILLEGAL_CHUNK_TRANSITION: ' + chunk.status + ' +' + event)
+    chunk.status = next
+  }
+  /** propose/revise 草案路由：草稿态直接 propose；执行/批准等态经 contract-change→revising→revise-done。 */
+  function routeDraft(state: PlanState, target: 'proposed' | 'clarifying'): void {
+    const prior = state.meta.status
+    if (prior === 'none' || prior === 'clarifying' || prior === 'proposed') {
+      if (target === 'clarifying') planEvent(state, prior === 'none' ? 'draft' : 'ambiguity')
+      else planEvent(state, 'propose')
+    } else if (prior === 'revising') {
+      planEvent(state, target === 'clarifying' ? 'ambiguity' : 'revise-done')
+    } else {
+      planEvent(state, 'contract-change')
+      planEvent(state, target === 'clarifying' ? 'ambiguity' : 'revise-done')
+    }
   }
   function checkWeight(w: Weight, c: { reason?: string, source?: Constraint['source'], quote?: string }, exec: any): string | null {
     const err = validateWeight(w, c)
@@ -95,12 +119,13 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (args.mode === 'lite') {
             if (activeChunk(state) !== undefined) return fail('LITE_BLOCKED_BY_ACTIVE_CHUNK', '存在活动块，lite 被拒绝。')
             if (rt.liteStats.files.length > liteFileLimit) return fail('LITE_FORCE_FULL', 'lite 累计影响文件超限，必须 full。')
+            if (!['none', 'clarifying', 'proposed', 'approved', 'completed'].includes(state.meta.status)) return fail('LITE_STATUS_INVALID', '当前计划状态（' + state.meta.status + '）不允许 lite；请先处理当前计划。')
             const quote = String(args.userQuote ?? '')
             if (quote.trim() === '') return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据（空 quote 拒绝）。')
             if (!host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据。')
             state.liteRecords.push({ id: newId(), goal: String(args.goal ?? ''), acceptance: String(args.acceptance ?? ''), approvalQuote: quote, evidence: [], atStep: rt.assemblyStep })
             rt.liteStats.count += 1
-            state.meta.status = 'approved'; state.meta.mode = 'lite'
+            planEvent(state, 'lite-approve'); state.meta.mode = 'lite'
             store.savePlan(file, state); store.saveRuntime(sf, rt)
             return ok('lite 记录已写入并批准（用户原始指令证据）。')
           }
@@ -113,7 +138,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (args.chunks !== undefined) applyChunks(state, args.chunks)
           const bumped = withContractVersion(state, oldHash)
           state.meta = bumped.meta
-          state.meta.status = state.openQuestions.length > 0 ? 'clarifying' : 'proposed'
+          routeDraft(state, state.openQuestions.length > 0 ? 'clarifying' : 'proposed')
           state.meta.mode = 'full'
           rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
@@ -137,7 +162,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (typeof baseline !== 'number' || baseline < 0) return fail('APPROVE_BASELINE_UNAVAILABLE', '草案时序基线不可用（历史事件缺失），请重新 propose 或用户手改 approved。')
           const hit = host.userMessages(exec?.agent).some((m) => m.step > baseline && m.text.includes(quote))
           if (!hit) return fail('APPROVE_SOURCE_NOT_USER', '批准原话必须来自草案之后的真实用户消息。')
-          state.meta.status = nextPlanStatus('proposed', 'approve')!
+          state.meta.status = nextPlanStatus(state.meta.status, 'approve')!
           store.savePlan(file, state)
           return ok('计划已批准（v' + state.meta.planVersion + '）。')
         })
@@ -157,7 +182,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (args.chunks !== undefined) applyChunks(state, args.chunks)
           const bumped = withContractVersion(state, oldHash)
           state.meta = bumped.meta
-          state.meta.status = 'proposed'
+          routeDraft(state, 'proposed')
           state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：修订（' + String(args.reason) + '），待重新批准')
           rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
@@ -180,9 +205,9 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
             if (!host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('RESUME_NO_USER_EVIDENCE', '恢复暂停块必须用户原话证据。')
             const c = state.chunks.find((x) => x.id === args.resumeChunk)
             if (c === undefined || (c.status !== 'blocked' && c.status !== 'partial')) return fail('NOT_RESUMABLE', '块不在 blocked/partial 态。')
-            c.status = 'active'
+            chunkEvent(c, 'resume')
             c.repairCount = rt.repairs[c.id] ?? 0
-            if (state.meta.status === 'blocked') state.meta.status = 'executing'
+            if (state.meta.status === 'blocked') planEvent(state, 'resume')
             state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：用户确认恢复块 ' + c.id)
             store.savePlan(file, state)
             return ok('块 ' + c.id + ' 已恢复（自修计数保留）。')
@@ -206,9 +231,9 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           const gate = canStartChunk(state, String(args.id))
           if (!gate.ok) return fail(gate.code!, '启动被拒：' + gate.code)
           const chunk = state.chunks.find((c) => c.id === args.id)!
-          chunk.status = 'active'
+          chunkEvent(chunk, 'start')
           chunk.repairCount = rt.repairs[chunk.id] ?? 0
-          state.meta.status = 'executing'
+          planEvent(state, 'start')
           rt.frozen[chunk.id] = { acceptance: chunk.acceptance, scope: JSON.stringify(chunk.scope), baseline: snapshot(cwd) }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
           return ok('块 ' + chunk.id + ' 已启动，基线已记录。')
@@ -224,20 +249,20 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           const rt = store.readRuntime(sf)
           const chunk = state.chunks.find((c) => c.id === args.id)
           if (chunk === undefined || (chunk.status !== 'active' && chunk.status !== 'verifying')) return fail('NOT_ACTIVE', '块不在活动/验证态。')
-          chunk.status = 'verifying'
+          chunkEvent(chunk, 'verify')
           const frozen = rt.frozen[chunk.id]
           if (frozen !== undefined && (chunk.acceptance !== frozen.acceptance || JSON.stringify(chunk.scope) !== frozen.scope)) return fail('SCOPE_OR_ACCEPTANCE_MUTATION', '不得降低验收或扩大范围以通过验证。')
           const sc = checkScope(cwd, chunk.scope.allow, chunk.scope.exceptions, chunk.scope.forbidden, frozen?.baseline ?? null)
           if (sc.unverified) rt.scopeCheck[chunk.id] = 'unverified'
           else if (sc.outOfScope.length > 0 || sc.deleted.length > 0) {
-            chunk.status = 'blocked'; state.meta.status = 'blocked'
+            chunkEvent(chunk, 'fail'); planEvent(state, 'fail')
             store.savePlan(file, state); store.saveRuntime(sf, rt)
             return fail('SCOPE_VIOLATION', '越界：' + sc.outOfScope.join(',') + ' 删除：' + sc.deleted.join(','))
           }
           let rec
           if (args.verify !== undefined && allowVerify) {
             const vr = await verify.runVerify(args.verify, cwd)
-            if (!vr.ok) { rt.repairs[chunk.id] = (rt.repairs[chunk.id] ?? 0) + 1; chunk.repairCount = rt.repairs[chunk.id]; if (chunk.repairCount > 2) { chunk.status = 'blocked'; state.meta.status = 'blocked' } else chunk.status = 'active'; store.savePlan(file, state); store.saveRuntime(sf, rt); return fail('VERIFY_FAILED', vr.message ?? '验收命令失败') }
+            if (!vr.ok) { rt.repairs[chunk.id] = (rt.repairs[chunk.id] ?? 0) + 1; chunk.repairCount = rt.repairs[chunk.id]; if (chunk.repairCount > 2) { chunkEvent(chunk, 'fail'); planEvent(state, 'fail') } else chunkEvent(chunk, 'repair'); store.savePlan(file, state); store.saveRuntime(sf, rt); return fail('VERIFY_FAILED', vr.message ?? '验收命令失败') }
             rec = classify({ summary: vr.evidence ?? '', exitCode: 0, argv: [args.verify.command, ...(args.verify.args ?? [])] }, rt.assemblyStep)
           } else if (!sc.unverified) {
             rec = classify({ summary: '范围比对通过（插件计算）', pluginComputed: true }, rt.assemblyStep)
@@ -248,15 +273,16 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (args.result === 'fail') {
             rt.repairs[chunk.id] = (rt.repairs[chunk.id] ?? 0) + 1
             chunk.repairCount = rt.repairs[chunk.id]
-            if (chunk.repairCount > 2) { chunk.status = 'blocked'; state.meta.status = 'blocked' } else chunk.status = 'active'
+            if (chunk.repairCount > 2) { chunkEvent(chunk, 'fail'); planEvent(state, 'fail') } else chunkEvent(chunk, 'repair')
             store.savePlan(file, state); store.saveRuntime(sf, rt)
             return ok('自验失败，自修计数 ' + chunk.repairCount + '。')
           }
-          chunk.status = hasObjective(chunk.evidence) ? 'done' : 'done-unverified'
-          if (chunk.status === 'done') enterW0(chunk, rt.assemblyStep, retention)
+          const objective = hasObjective(chunk.evidence)
+          chunkEvent(chunk, objective ? 'pass' : 'unverified')
+          if (objective) enterW0(chunk, rt.assemblyStep, retention)
           state.meta.planHash = contractHash(state)
           const required = state.chunks.filter((c) => c.status !== 'skipped')
-          if (required.every((c) => c.status === 'done' || c.status === 'done-unverified')) state.meta.status = 'completed'
+          if (required.every((c) => c.status === 'done' || c.status === 'done-unverified')) planEvent(state, 'complete')
           store.savePlan(file, state); store.saveRuntime(sf, rt)
           return ok('块 ' + chunk.id + ' → ' + chunk.status + '（' + rec.level + '）。')
         })

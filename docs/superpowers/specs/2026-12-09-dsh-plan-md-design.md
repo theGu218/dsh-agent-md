@@ -118,10 +118,13 @@ completed    所有必要块完成并有证据
 | proposed | 用户提出新阻塞问题 | clarifying |
 | completed | reopen w0 项或用户恢复任务 | executing / revising |
 | approved | lite 单步完成且证据通过 | completed |
+| none/clarifying/proposed/approved/completed | lite 记录写入（lite-approve） | approved |
+| executing | 启动下一合法块（start） | executing |
+| 任意非 blocked 状态 | 检测到工具外契约修改（external-edit） | blocked |
 
 模型工具不能直接把计划写成 approved。用户手改 approved 视为用户显式批准，但必须记录来源为 manual。
 
-非法转移一律拒绝，并返回当前合法目标状态集合。
+非法转移一律拒绝，并返回当前合法目标状态集合。全部转移经 state.ts 矩阵强制（planEvent/chunkEvent），非法转移失败关闭。propose/revise 自执行/批准等态经 contract-change→revising→revise-done 回到 proposed；lite 仅允许 none/clarifying/proposed/approved/completed 态写入（executing/revising/blocked 拒绝 LITE_STATUS_INVALID）。verifying 为 verify_chunk 锁内瞬态（内存进入、终态原子落盘），不单独持久化。外部修改检测仅在非 blocked 态触发，避免重复变更记录。
 
 revising 不直接到 approved；修订后必须回到 proposed，再走用户批准。这是有意设计，确保关键变更重新批准。
 
@@ -905,3 +908,4 @@ M3：项目层、旧数据导入、CI 分层、打包安装验证、发布流水
 | v3 | 2026-12-09 | 采纳二轮评审：契约区/运行区拆分修复批准自锁、lite/读取记录交互、子代理权限、门禁矩阵 |
 | final | 2026-12-09 | 采纳三轮评审定版：7 处必修、lite 累计门禁与验收冻结、假设入契约区、w4 权重/lock 契约化、删 keyRegionHash |
 | final-2 | 2026-12-09 | 采纳 1.0.x 方案讨论稿（1.0.1 部分）：§5.2-10 manual 信任边界、§6.1 装配同步试锁、§4.5-6 禁止动作检测边界 |
+| final-3 | 2026-12-09 | 采纳 1.0.x 方案讨论稿（1.1.0 部分）：§7.1 时序基准=事件 seq、§4.2 矩阵补全与强制接线、lite 状态门禁、verifying 瞬态、external-edit 事件 |
