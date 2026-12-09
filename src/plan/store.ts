@@ -1,0 +1,175 @@
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { parsePlan, serializePlan, emptyPlan } from './format.js'
+import { sanitizeSessionId } from './paths.js'
+import { boundMap } from '../util.js'
+import type { PlanState, PlanMeta } from './types.js'
+
+const DEFAULT_DIR = '.planmd'
+const MAX_CACHE_FILES = 256
+type LogFn = (level: string, text: string, err?: unknown) => void
+
+function errCode(e: unknown): string | undefined {
+  return e !== null && typeof e === 'object' ? (e as { code?: string }).code : undefined
+}
+
+/** state.json 运行区状态（spec §4.2.1/§6.1）。 */
+export interface RuntimeState {
+  assemblyStep: number
+  readRecord: { planId: string, planVersion: number, planHash: string, atStep: number } | null
+  repairs: Record<string, number>
+  liteStats: { count: number, files: string[] }
+  scopeCheck: Record<string, 'ok' | 'unverified'>
+  diag: string[]
+}
+export function emptyRuntime(): RuntimeState {
+  return { assemblyStep: 0, readRecord: null, repairs: {}, liteStats: { count: 0, files: [] }, scopeCheck: {}, diag: [] }
+}
+
+/** 计划存储层：缓存读、原子写、文件锁、state.json 运行区、读取记录。 */
+export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFileBytes: number }) {
+  const { planDirRaw, log, maxFileBytes } = opts
+  const cache = new Map<string, { mtimeMs: number, size: number, state: PlanState }>()
+  const writeLocks = new Map<string, Promise<unknown>>()
+  /** 进程内读取记录：重启即失效（spec §4.2.1-5）。持久化 readRecord 仅作审计。 */
+  const readMarks = new Map<string, string>()
+
+  async function acquireCrossLock(file: string): Promise<() => void> {
+    const lockPath = file + '.lock'
+    mkdirSync(dirname(lockPath), { recursive: true })
+    const deadline = Date.now() + 5000
+    for (;;) {
+      try {
+        const fd = openSync(lockPath, 'wx')
+        return () => { try { closeSync(fd) } catch { /* ignore */ } try { unlinkSync(lockPath) } catch { /* ignore */ } }
+      } catch (e) {
+        if (errCode(e) !== 'EEXIST') throw e
+        try {
+          const st = statSync(lockPath)
+          if (Date.now() - st.mtimeMs > 10000) { unlinkSync(lockPath); continue }
+        } catch { /* 锁已消失，重试 */ }
+        if (Date.now() > deadline) throw new Error('获取跨进程锁超时：' + lockPath)
+        await new Promise((r) => setTimeout(r, 50))
+      }
+    }
+  }
+  function withFileLock<T>(file: string, fn: () => T): Promise<T> {
+    const guarded = async (): Promise<T> => {
+      const release = await acquireCrossLock(file)
+      try { return await fn() } finally { release() }
+    }
+    const prev = writeLocks.get(file) || Promise.resolve()
+    const run = prev.then(guarded, guarded)
+    const tail = run.then(() => {}, () => {})
+    writeLocks.set(file, tail)
+    tail.then(() => { if (writeLocks.get(file) === tail) writeLocks.delete(file) })
+    return run
+  }
+
+  function planDir(cwd: string): string {
+    const raw = typeof planDirRaw === 'string' && planDirRaw.trim() !== '' ? planDirRaw.trim() : DEFAULT_DIR
+    const root = resolve(cwd)
+    if (isAbsolute(raw)) return join(root, DEFAULT_DIR)
+    const target = resolve(root, raw)
+    if (target !== root && !target.startsWith(root + sep)) {
+      log('warn', 'dsh-plan-md: planDir 越出工作目录，已回退 .planmd：' + raw)
+      return join(root, DEFAULT_DIR)
+    }
+    return target
+  }
+  function sessionDir(cwd: string, sessionId: unknown): string {
+    return join(planDir(cwd), sanitizeSessionId(String(sessionId ?? '')))
+  }
+  function planFile(cwd: string, sessionId: unknown): string {
+    return join(sessionDir(cwd, sessionId), 'plan.md')
+  }
+  function stateFile(cwd: string, sessionId: unknown): string {
+    return join(sessionDir(cwd, sessionId), 'state.json')
+  }
+  function projectFile(cwd: string): string {
+    return join(planDir(cwd), 'project.md')
+  }
+
+  const ioWarned = new Map<string, number>()
+  function ioWarn(file: string, err: unknown) {
+    const now = Date.now()
+    if (now - (ioWarned.get(file) || 0) < 30000) return
+    ioWarned.set(file, now)
+    log('warn', 'dsh-plan-md: 文件 I/O 异常（' + (errCode(err) || '未知') + '）：' + file)
+  }
+
+  function readPlan(file: string): PlanState {
+    let st: ReturnType<typeof statSync>
+    try { st = statSync(file) } catch (err) {
+      if (errCode(err) === 'ENOENT') { cache.delete(file); return emptyPlan('plan') }
+      ioWarn(file, err)
+      throw new Error('读取计划文件失败（' + errCode(err) + '），已中止避免覆盖：' + file)
+    }
+    const hit = cache.get(file)
+    if (hit !== undefined && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      cache.delete(file); cache.set(file, hit)
+      return hit.state
+    }
+    let text = ''
+    try { text = readFileSync(file, 'utf8') } catch (err) {
+      if (errCode(err) === 'ENOENT') return emptyPlan('plan')
+      ioWarn(file, err)
+      throw new Error('读取计划文件失败（' + errCode(err) + '），已中止避免覆盖：' + file)
+    }
+    const state = parsePlan(text)
+    cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, state })
+    boundMap(cache, MAX_CACHE_FILES)
+    return state
+  }
+
+  function atomicWrite(file: string, text: string): void {
+    if (maxFileBytes > 0 && Buffer.byteLength(text, 'utf8') > maxFileBytes) {
+      const now = Date.now()
+      if (now - (ioWarned.get(file + '#size') || 0) >= 30000) {
+        ioWarned.set(file + '#size', now)
+        log('warn', 'dsh-plan-md: 文件超过 maxFileBytes，建议归档/清理：' + file)
+      }
+    }
+    mkdirSync(dirname(file), { recursive: true })
+    const tmp = file + '.' + randomBytes(4).toString('hex') + '.tmp'
+    writeFileSync(tmp, text, 'utf8')
+    renameSync(tmp, file)
+  }
+
+  function savePlan(file: string, state: PlanState): void {
+    try { atomicWrite(file, serializePlan(state)) } finally { cache.delete(file) }
+  }
+
+  function readRuntime(file: string): RuntimeState {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<RuntimeState>
+      return { ...emptyRuntime(), ...parsed, repairs: parsed.repairs ?? {}, liteStats: parsed.liteStats ?? { count: 0, files: [] }, scopeCheck: parsed.scopeCheck ?? {}, diag: parsed.diag ?? [] }
+    } catch { return emptyRuntime() }
+  }
+  function saveRuntime(file: string, rt: RuntimeState): void {
+    atomicWrite(file, JSON.stringify(rt, null, 2))
+  }
+
+  /** 标记已读（仅 planmd_read 调用）；绑定当前契约版本。 */
+  function markRead(file: string, meta: PlanMeta, atStep: number): void {
+    readMarks.set(dirname(file), meta.planId + ':' + meta.planVersion + ':' + meta.planHash)
+    const rt = readRuntime(file)
+    rt.readRecord = { planId: meta.planId, planVersion: meta.planVersion, planHash: meta.planHash, atStep }
+    saveRuntime(file, rt)
+  }
+  /** 读取记录是否当前有效：进程内标记 + 契约版本一致（重启/契约变更失效）。 */
+  function isReadCurrent(file: string, meta: PlanMeta): boolean {
+    return readMarks.get(dirname(file)) === meta.planId + ':' + meta.planVersion + ':' + meta.planHash
+  }
+  /** 推进 assemblyStep（持久化，重启不丢）。 */
+  function bumpStep(file: string): number {
+    const rt = readRuntime(file)
+    rt.assemblyStep += 1
+    saveRuntime(file, rt)
+    return rt.assemblyStep
+  }
+
+  return { withFileLock, planDir, sessionDir, planFile, stateFile, projectFile, readPlan, savePlan, readRuntime, saveRuntime, markRead, isReadCurrent, bumpStep }
+}
+export type PlanStore = ReturnType<typeof createPlanStore>
