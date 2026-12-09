@@ -1,0 +1,252 @@
+import { randomBytes } from 'node:crypto'
+import type { PlanStore } from './store.js'
+import type { PlanState, Constraint, Chunk, Weight } from './types.js'
+import { activeChunk, canStartChunk, nextPlanStatus } from './state.js'
+import { validateWeight, modelCanDowngrade } from './weights.js'
+import { withContractVersion, contractHash } from './contract.js'
+import { enterW0 } from './lifecycle.js'
+import { classify, hasObjective } from './evidence.js'
+import { snapshot, checkScope } from './scope.js'
+import { serializePlan } from './format.js'
+
+/** 宿主适配接口（S6 接真实 DSH）。 */
+export interface PlanHost {
+  cwdOf(exec: any): string
+  sessionKey(exec: any): string
+  isSubagent(exec: any): boolean
+  userMessages(exec: any): { text: string, step: number }[]
+}
+type LogFn = (level: string, text: string, err?: unknown) => void
+const ok = (message: string) => ({ ok: true, message })
+const fail = (code: string, message: string) => ({ ok: false, code, message })
+
+export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify: { runVerify(v: unknown, cwd: string): Promise<{ ok: boolean, message?: string, evidence?: string }> }, log: LogFn, retention: number, liteFileLimit: number, allowVerify: boolean }) {
+  const { store, host, verify, retention, liteFileLimit, allowVerify } = opts
+  function newId(): string { return randomBytes(3).toString('hex') }
+  function ctxOf(exec: any) {
+    const cwd = host.cwdOf(exec)
+    const sid = host.sessionKey(exec)
+    return { cwd, file: store.planFile(cwd, sid), sf: store.stateFile(cwd, sid), sub: host.isSubagent(exec) }
+  }
+  function checkWeight(w: Weight, c: { reason?: string, source?: Constraint['source'], quote?: string }, exec: any): string | null {
+    const err = validateWeight(w, c)
+    if (err !== null) return err
+    if (w === 4 && c.source !== 'manual') {
+      const msgs = host.userMessages(exec)
+      if (!msgs.some((m) => m.text.includes(c.quote ?? ''))) return 'W4_NO_USER_EVIDENCE'
+    }
+    return null
+  }
+  function applyConstraints(state: PlanState, list: any[], exec: any): string | null {
+    const proj = store.readPlan(store.projectFile(host.cwdOf(exec)))
+    for (const item of list) {
+      const w = Number(item.weight) as Weight
+      const err = checkWeight(w, item, exec)
+      if (err !== null) return err
+      const pw4 = proj.constraints.find((p) => p.id === item.id && p.weight === 4)
+      if (pw4 !== undefined && w < 4) return 'PROJECT_W4_PRIORITY'
+      const existing = state.constraints.find((c) => c.id === item.id)
+      if (existing !== undefined && !modelCanDowngrade(existing) && (w < existing.weight || item.lock === false)) return 'W4_IMMUTABLE_BY_MODEL'
+      const c: Constraint = { id: item.id ?? newId(), text: String(item.text ?? ''), weight: w, lock: w === 4 ? true : Boolean(item.lock), reason: String(item.reason ?? ''), source: item.source === 'manual' ? 'manual' : 'model', quote: String(item.quote ?? '') }
+      const idx = state.constraints.findIndex((x) => x.id === c.id)
+      if (idx >= 0) state.constraints[idx] = c; else state.constraints.push(c)
+    }
+    return null
+  }
+  function applyChunks(state: PlanState, list: any[]): void {
+    for (const item of list) {
+      const existing = state.chunks.find((c) => c.id === item.id)
+      const c: Chunk = existing ?? { id: item.id ?? newId(), title: '', weight: 1, status: 'pending', acceptance: '', scope: { allow: [], exceptions: [], forbidden: [] }, deps: [], evidence: [], repairCount: 0 }
+      if (item.title !== undefined) c.title = String(item.title)
+      if (item.weight !== undefined) c.weight = Number(item.weight) as Weight
+      if (item.acceptance !== undefined) c.acceptance = String(item.acceptance)
+      if (item.scope !== undefined) c.scope = { allow: item.scope.allow ?? [], exceptions: item.scope.exceptions ?? [], forbidden: item.scope.forbidden ?? [] }
+      if (item.deps !== undefined) c.deps = item.deps
+      if (existing === undefined) state.chunks.push(c)
+    }
+  }
+
+  const definitions = [
+    { name: 'planmd_read', description: '任务前必读：读取当前会话计划全文并登记读取记录。', parameters: { type: 'object', properties: {}, additionalProperties: false },
+      async execute(_args: any, exec: any) {
+        const { cwd, file, sf } = ctxOf(exec)
+        if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
+        const state = store.readPlan(file)
+        const rt = store.readRuntime(sf)
+        store.markRead(sf, state.meta, rt.assemblyStep)
+        return ok(serializePlan(state))
+      } },
+    { name: 'planmd_propose', description: '创建/更新计划草案；mode=full/lite；契约变更触发重新批准。', parameters: { type: 'object', properties: { mode: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, nonGoals: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } }, assumptions: { type: 'array', items: { type: 'object' } }, openQuestions: { type: 'array', items: { type: 'string' } }, chunks: { type: 'array', items: { type: 'object' } }, userQuote: { type: 'string' }, acceptance: { type: 'string' } }, additionalProperties: false },
+      async execute(args: any, exec: any) {
+        const { cwd, file, sf, sub } = ctxOf(exec)
+        if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
+        if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能起草计划。')
+        return store.withFileLock(file, () => {
+          const state = store.readPlan(file)
+          const rt = store.readRuntime(sf)
+          if (args.mode === 'lite') {
+            if (activeChunk(state) !== undefined) return fail('LITE_BLOCKED_BY_ACTIVE_CHUNK', '存在活动块，lite 被拒绝。')
+            if (rt.liteStats.files.length > liteFileLimit) return fail('LITE_FORCE_FULL', 'lite 累计影响文件超限，必须 full。')
+            const quote = String(args.userQuote ?? '')
+            if (!host.userMessages(exec).some((m) => m.text.includes(quote))) return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据。')
+            state.liteRecords.push({ id: newId(), goal: String(args.goal ?? ''), acceptance: String(args.acceptance ?? ''), approvalQuote: quote, evidence: [], atStep: rt.assemblyStep })
+            rt.liteStats.count += 1
+            state.meta.status = 'approved'; state.meta.mode = 'lite'
+            store.savePlan(file, state); store.saveRuntime(sf, rt)
+            return ok('lite 记录已写入并批准（用户原始指令证据）。')
+          }
+          const oldHash = state.meta.planHash
+          if (args.goal !== undefined) state.goal = args.goal
+          if (args.nonGoals !== undefined) state.nonGoals = args.nonGoals
+          if (args.constraints !== undefined) { const err = applyConstraints(state, args.constraints, exec); if (err !== null) return fail(err, '约束写入被拒：' + err) }
+          if (args.assumptions !== undefined) state.assumptions = args.assumptions.map((a: any) => ({ id: a.id ?? newId(), text: String(a.text ?? '') }))
+          if (args.openQuestions !== undefined) state.openQuestions = args.openQuestions
+          if (args.chunks !== undefined) applyChunks(state, args.chunks)
+          const bumped = withContractVersion(state, oldHash)
+          state.meta = bumped.meta
+          state.meta.status = state.openQuestions.length > 0 ? 'clarifying' : 'proposed'
+          state.meta.mode = 'full'
+          rt.proposed = { step: rt.assemblyStep, planVersion: state.meta.planVersion, planHash: state.meta.planHash }
+          store.savePlan(file, state); store.saveRuntime(sf, rt)
+          return ok('草案已生成（v' + state.meta.planVersion + '），等待用户批准。')
+        })
+      } },
+    { name: 'planmd_approve', description: '提交用户批准原话；校验真实用户消息/时序/版本。', parameters: { type: 'object', properties: { quote: { type: 'string' }, intent: { type: 'string' } }, required: ['quote'], additionalProperties: false },
+      async execute(args: any, exec: any) {
+        const { cwd, file, sf, sub } = ctxOf(exec)
+        if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
+        if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能批准。')
+        return store.withFileLock(file, () => {
+          const state = store.readPlan(file)
+          const rt = store.readRuntime(sf)
+          if (state.meta.status !== 'proposed') return fail('NOT_PROPOSED', '当前状态不可批准。')
+          if (rt.proposed === null) return fail('NO_PROPOSAL', '无草案记录。')
+          if (state.meta.planVersion !== rt.proposed.planVersion || state.meta.planHash !== rt.proposed.planHash) return fail('APPROVE_VERSION_STALE', '计划已变更，旧批准失效。')
+          const quote = String(args.quote ?? '').trim()
+          const hit = host.userMessages(exec).some((m) => m.step > rt.proposed!.step && m.text.includes(quote))
+          if (!hit) return fail('APPROVE_SOURCE_NOT_USER', '批准原话必须来自草案之后的真实用户消息。')
+          state.meta.status = nextPlanStatus('proposed', 'approve')!
+          store.savePlan(file, state)
+          return ok('计划已批准（v' + state.meta.planVersion + '）。')
+        })
+      } },
+    { name: 'planmd_revise', description: '契约区修订；版本递增并回到 proposed 重新批准。', parameters: { type: 'object', properties: { reason: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } }, chunks: { type: 'array', items: { type: 'object' } }, assumptions: { type: 'array', items: { type: 'object' } } }, required: ['reason'], additionalProperties: false },
+      async execute(args: any, exec: any) {
+        const { cwd, file, sf, sub } = ctxOf(exec)
+        if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
+        if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能修订。')
+        return store.withFileLock(file, () => {
+          const state = store.readPlan(file)
+          const rt = store.readRuntime(sf)
+          const oldHash = state.meta.planHash
+          if (args.goal !== undefined) state.goal = args.goal
+          if (args.constraints !== undefined) { const err = applyConstraints(state, args.constraints, exec); if (err !== null) return fail(err, '修订被拒：' + err) }
+          if (args.assumptions !== undefined) state.assumptions = args.assumptions.map((a: any) => ({ id: a.id ?? newId(), text: String(a.text ?? '') }))
+          if (args.chunks !== undefined) applyChunks(state, args.chunks)
+          const bumped = withContractVersion(state, oldHash)
+          state.meta = bumped.meta
+          state.meta.status = 'proposed'
+          state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：修订（' + String(args.reason) + '），待重新批准')
+          rt.proposed = { step: rt.assemblyStep, planVersion: state.meta.planVersion, planHash: state.meta.planHash }
+          store.savePlan(file, state); store.saveRuntime(sf, rt)
+          return ok('契约已修订（v' + state.meta.planVersion + '），需重新批准。')
+        })
+      } },
+    { name: 'planmd_update', description: '非关键区留痕；关键区变更必须 revise；lite 验收冻结。', parameters: { type: 'object', properties: { note: { type: 'string' }, liteId: { type: 'string' }, acceptance: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } } }, additionalProperties: false },
+      async execute(args: any, exec: any) {
+        const { cwd, file, sf, sub } = ctxOf(exec)
+        if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
+        if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能更新。')
+        if (args.goal !== undefined || args.constraints !== undefined) return fail('KEY_CHANGE_REQUIRES_REVISE', '关键区变更必须 planmd_revise。')
+        return store.withFileLock(file, () => {
+          const state = store.readPlan(file)
+          const rt = store.readRuntime(sf)
+          if (args.liteId !== undefined && args.acceptance !== undefined) return fail('LITE_ACCEPTANCE_FROZEN', 'lite 验收已冻结，只能追加证据。')
+          if (args.note !== undefined) state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：' + String(args.note))
+          store.savePlan(file, state)
+          return ok('已留痕。')
+        })
+      } },
+    { name: 'planmd_start_chunk', description: '启动依赖满足的块；要求已读/已批准/无活动块；记录范围基线。', parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+      async execute(args: any, exec: any) {
+        const { cwd, file, sf, sub } = ctxOf(exec)
+        if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
+        if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能启动块。')
+        return store.withFileLock(file, () => {
+          const state = store.readPlan(file)
+          const rt = store.readRuntime(sf)
+          const rs = store.readStatus(file, state.meta)
+          if (rs === 'none') return fail('PLAN_NOT_READ', '任务前必须先 planmd_read。')
+          if (rs === 'stale') return fail('PLAN_READ_STALE', '契约已变更，请重新 planmd_read。')
+          const gate = canStartChunk(state, String(args.id))
+          if (!gate.ok) return fail(gate.code!, '启动被拒：' + gate.code)
+          const chunk = state.chunks.find((c) => c.id === args.id)!
+          chunk.status = 'active'
+          state.meta.status = 'executing'
+          rt.frozen[chunk.id] = { acceptance: chunk.acceptance, scope: JSON.stringify(chunk.scope), baseline: snapshot(cwd) }
+          store.savePlan(file, state); store.saveRuntime(sf, rt)
+          return ok('块 ' + chunk.id + ' 已启动，基线已记录。')
+        })
+      } },
+    { name: 'planmd_verify_chunk', description: '自验：范围基线比对+证据分级；L1/L2 可 done，纯 L3 为 done-unverified。', parameters: { type: 'object', properties: { id: { type: 'string' }, summary: { type: 'string' }, result: { type: 'string' }, verify: { type: 'object' } }, required: ['id', 'result'], additionalProperties: false },
+      async execute(args: any, exec: any) {
+        const { cwd, file, sf, sub } = ctxOf(exec)
+        if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
+        if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能验证块。')
+        return store.withFileLock(file, async () => {
+          const state = store.readPlan(file)
+          const rt = store.readRuntime(sf)
+          const chunk = state.chunks.find((c) => c.id === args.id)
+          if (chunk === undefined || (chunk.status !== 'active' && chunk.status !== 'verifying')) return fail('NOT_ACTIVE', '块不在活动/验证态。')
+          chunk.status = 'verifying'
+          const frozen = rt.frozen[chunk.id]
+          if (frozen !== undefined && (chunk.acceptance !== frozen.acceptance || JSON.stringify(chunk.scope) !== frozen.scope)) return fail('SCOPE_OR_ACCEPTANCE_MUTATION', '不得降低验收或扩大范围以通过验证。')
+          const sc = checkScope(cwd, chunk.scope.allow, chunk.scope.exceptions, chunk.scope.forbidden)
+          if (sc.unverified) rt.scopeCheck[chunk.id] = 'unverified'
+          else if (sc.outOfScope.length > 0 || sc.deleted.length > 0) {
+            chunk.status = 'blocked'; state.meta.status = 'blocked'
+            store.savePlan(file, state); store.saveRuntime(sf, rt)
+            return fail('SCOPE_VIOLATION', '越界：' + sc.outOfScope.join(',') + ' 删除：' + sc.deleted.join(','))
+          }
+          let rec
+          if (args.verify !== undefined && allowVerify) {
+            const vr = await verify.runVerify(args.verify, cwd)
+            if (!vr.ok) { chunk.status = 'active'; chunk.repairCount += 1; store.savePlan(file, state); return fail('VERIFY_FAILED', vr.message ?? '验收命令失败') }
+            rec = classify({ summary: vr.evidence ?? '', exitCode: 0, argv: [args.verify.command, ...(args.verify.args ?? [])] }, rt.assemblyStep)
+          } else if (!sc.unverified) {
+            rec = classify({ summary: '范围比对通过（插件计算）', pluginComputed: true }, rt.assemblyStep)
+          } else {
+            rec = classify({ summary: String(args.summary ?? '') }, rt.assemblyStep)
+          }
+          chunk.evidence.push(rec)
+          if (args.result === 'fail') {
+            chunk.repairCount += 1
+            if (chunk.repairCount > 2) { chunk.status = 'blocked'; state.meta.status = 'blocked' } else chunk.status = 'active'
+            store.savePlan(file, state); store.saveRuntime(sf, rt)
+            return ok('自验失败，自修计数 ' + chunk.repairCount + '。')
+          }
+          chunk.status = hasObjective(chunk.evidence) ? 'done' : 'done-unverified'
+          if (chunk.status === 'done') enterW0(chunk, rt.assemblyStep, retention)
+          const required = state.chunks.filter((c) => c.status !== 'skipped')
+          if (required.every((c) => c.status === 'done' || c.status === 'done-unverified')) state.meta.status = 'completed'
+          store.savePlan(file, state); store.saveRuntime(sf, rt)
+          return ok('块 ' + chunk.id + ' → ' + chunk.status + '（' + rec.level + '）。')
+        })
+      } },
+    { name: 'planmd_project_update', description: '写入项目事实/约束；项目 w4 必须用户证据。', parameters: { type: 'object', properties: { constraints: { type: 'array', items: { type: 'object' } } }, required: ['constraints'], additionalProperties: false },
+      async execute(args: any, exec: any) {
+        const { cwd, sub } = ctxOf(exec)
+        if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
+        if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能写项目层。')
+        const pf = store.projectFile(cwd)
+        return store.withFileLock(pf, () => {
+          const state = store.readPlan(pf)
+          const err = applyConstraints(state, args.constraints, exec)
+          if (err !== null) return fail(err, '项目约束写入被拒：' + err)
+          store.savePlan(pf, state)
+          return ok('项目约束已更新。')
+        })
+      } },
+  ]
+  return { definitions }
+}

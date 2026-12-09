@@ -1,0 +1,182 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { createPlanStore } from '../../dist/plan/store.js'
+import { createPlanTools } from '../../dist/plan/tools.js'
+import { withContractVersion } from '../../dist/plan/contract.js'
+
+const noop = () => {}
+function harness(opts = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'plan-tools-'))
+  const store = createPlanStore({ planDirRaw: '.planmd', log: noop, maxFileBytes: 0 })
+  const msgs = opts.msgs ?? [{ text: '可以，按这个做', step: 1 }, { text: '一定要每窗口独立', step: 1 }]
+  const host = {
+    cwdOf: () => dir,
+    sessionKey: () => 's',
+    isSubagent: () => opts.sub === true,
+    userMessages: () => msgs,
+  }
+  const verify = { runVerify: async () => ({ ok: true, evidence: 'npm test 42 passed' }) }
+  const { definitions } = createPlanTools({ store, host, verify, log: noop, retention: 10, liteFileLimit: 4, allowVerify: false })
+  const call = (name, args = {}) => definitions.find((d) => d.name === name).execute(args, {})
+  return { dir, store, call, msgs }
+}
+function gitInit(dir) {
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  execFileSync('git', ['config', 'user.email', 't@t'], { cwd: dir })
+  execFileSync('git', ['config', 'user.name', 't'], { cwd: dir })
+  writeFileSync(join(dir, 'base.txt'), 'base')
+  writeFileSync(join(dir, '.gitignore'), '.planmd/\n')
+  execFileSync('git', ['add', '.'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'init'], { cwd: dir })
+}
+const draft = { goal: ['g'], constraints: [{ id: 'r1', text: 'c', weight: 2 }], chunks: [{ id: 'c1', title: 't', weight: 2, acceptance: 'a', scope: { allow: ['src/**'], exceptions: [], forbidden: [] }, deps: [] }] }
+
+test('批准成功路径：真实用户原话+时序', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  const r = await h.call('planmd_approve', { quote: '可以，按这个做' })
+  assert.equal(r.ok, true)
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('G01 非用户原话拒绝', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  const r = await h.call('planmd_approve', { quote: '助手自述批准' })
+  assert.equal(r.code, 'APPROVE_SOURCE_NOT_USER')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('G02 契约变更后旧批准失效', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  const file = h.store.planFile(h.dir, 's')
+  const s = h.store.readPlan(file)
+  s.goal = ['changed']
+  const bumped = withContractVersion(s, s.meta.planHash)
+  h.store.savePlan(file, bumped)
+  const r = await h.call('planmd_approve', { quote: '可以，按这个做' })
+  assert.equal(r.code, 'APPROVE_VERSION_STALE')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('G03/G04 读取记录门禁', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  assert.equal((await h.call('planmd_start_chunk', { id: 'c1' })).code, 'PLAN_NOT_READ')
+  await h.call('planmd_read')
+  await h.call('planmd_revise', { reason: '改目标', goal: ['g2'] })
+  assert.equal((await h.call('planmd_start_chunk', { id: 'c1' })).code, 'PLAN_READ_STALE')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('G05/G06 唯一活动块与依赖', async () => {
+  const h = harness()
+  await h.call('planmd_propose', { ...draft, chunks: [...draft.chunks, { id: 'c2', title: 't2', weight: 2, acceptance: 'a2', scope: { allow: [], exceptions: [], forbidden: [] }, deps: ['c1'] }] })
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  assert.equal((await h.call('planmd_start_chunk', { id: 'c2' })).code, 'DEPS_UNMET')
+  assert.equal((await h.call('planmd_start_chunk', { id: 'c1' })).ok, true)
+  assert.equal((await h.call('planmd_start_chunk', { id: 'c2' })).code, 'ACTIVE_CHUNK_EXISTS')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('G07 纯 L3 只能 done-unverified 且不进 w0', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  await h.call('planmd_start_chunk', { id: 'c1' })
+  const r = await h.call('planmd_verify_chunk', { id: 'c1', result: 'pass', summary: '我改好了' })
+  assert.ok(r.message.includes('done-unverified'))
+  const s = h.store.readPlan(h.store.planFile(h.dir, 's'))
+  assert.equal(s.chunks[0].weight, 2)
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('G09/G10 w4 门禁', async () => {
+  const h = harness()
+  assert.equal((await h.call('planmd_propose', { ...draft, constraints: [{ id: 'r1', text: 'c', weight: 4 }] })).code, 'W4_NO_USER_EVIDENCE')
+  await h.call('planmd_propose', { ...draft, constraints: [{ id: 'r1', text: 'c', weight: 4, quote: '一定要每窗口独立' }] })
+  assert.equal((await h.call('planmd_revise', { reason: '降权', constraints: [{ id: 'r1', text: 'c', weight: 2 }] })).code, 'W4_IMMUTABLE_BY_MODEL')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('w3 理由必填', async () => {
+  const h = harness()
+  assert.equal((await h.call('planmd_propose', { ...draft, constraints: [{ id: 'r1', text: 'c', weight: 3 }] })).code, 'W3_REASON_REQUIRED')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('G11 子代理越权拒绝', async () => {
+  const h = harness({ sub: true })
+  assert.equal((await h.call('planmd_start_chunk', { id: 'c1' })).code, 'SUBAGENT_NOT_AUTHORIZED')
+  assert.equal((await h.call('planmd_read')).ok, true)
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('G15/G20/G21 lite 门禁', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  await h.call('planmd_start_chunk', { id: 'c1' })
+  assert.equal((await h.call('planmd_propose', { mode: 'lite', goal: '小改', acceptance: 'a', userQuote: '可以，按这个做' })).code, 'LITE_BLOCKED_BY_ACTIVE_CHUNK')
+  const sf = h.store.stateFile(h.dir, 's')
+  const rt = h.store.readRuntime(sf)
+  rt.liteStats.files = ['a', 'b', 'c', 'd', 'e']
+  h.store.saveRuntime(sf, rt)
+  const h3 = harness()
+  const rt3 = h3.store.readRuntime(h3.store.stateFile(h3.dir, 's'))
+  rt3.liteStats.files = ['a', 'b', 'c', 'd', 'e']
+  h3.store.saveRuntime(h3.store.stateFile(h3.dir, 's'), rt3)
+  assert.equal((await h3.call('planmd_propose', { mode: 'lite', goal: '小改', acceptance: 'a', userQuote: '可以，按这个做' })).code, 'LITE_FORCE_FULL')
+  rmSync(h3.dir, { recursive: true, force: true })
+  const h2 = harness()
+  assert.equal((await h2.call('planmd_propose', { mode: 'lite', goal: '小改', acceptance: 'a', userQuote: '可以，按这个做' })).ok, true)
+  assert.equal((await h2.call('planmd_update', { liteId: 'x', acceptance: '改验收' })).code, 'LITE_ACCEPTANCE_FROZEN')
+  rmSync(h.dir, { recursive: true, force: true })
+  rmSync(h2.dir, { recursive: true, force: true })
+})
+
+test('G08 范围越界暂停（git）', async () => {
+  const h = harness()
+  gitInit(h.dir)
+  await h.call('planmd_propose', draft)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  await h.call('planmd_start_chunk', { id: 'c1' })
+  writeFileSync(join(h.dir, 'outside.txt'), 'x')
+  const r = await h.call('planmd_verify_chunk', { id: 'c1', result: 'pass' })
+  assert.equal(r.code, 'SCOPE_VIOLATION')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('范围内 L1 完成进 w0（git）', async () => {
+  const h = harness()
+  gitInit(h.dir)
+  mkdirSync(join(h.dir, 'src'), { recursive: true })
+  await h.call('planmd_propose', draft)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  await h.call('planmd_start_chunk', { id: 'c1' })
+  writeFileSync(join(h.dir, 'src', 'a.ts'), 'x')
+  const r = await h.call('planmd_verify_chunk', { id: 'c1', result: 'pass' })
+  assert.ok(r.message.includes('done'))
+  const s = h.store.readPlan(h.store.planFile(h.dir, 's'))
+  assert.equal(s.chunks[0].weight, 0)
+  assert.equal(s.meta.status, 'completed')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('G18 项目 w4 优先于会话', async () => {
+  const h = harness()
+  await h.call('planmd_project_update', { constraints: [{ id: 'r1', text: '项目约束', weight: 4, quote: '一定要每窗口独立' }] })
+  assert.equal((await h.call('planmd_propose', { ...draft, constraints: [{ id: 'r1', text: '放宽', weight: 2 }] })).code, 'PROJECT_W4_PRIORITY')
+  rmSync(h.dir, { recursive: true, force: true })
+})

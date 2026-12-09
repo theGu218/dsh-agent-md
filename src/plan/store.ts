@@ -22,9 +22,11 @@ export interface RuntimeState {
   liteStats: { count: number, files: string[] }
   scopeCheck: Record<string, 'ok' | 'unverified'>
   diag: string[]
+  proposed: { step: number, planVersion: number, planHash: string } | null
+  frozen: Record<string, { acceptance: string, scope: string, baseline: string | null }>
 }
 export function emptyRuntime(): RuntimeState {
-  return { assemblyStep: 0, readRecord: null, repairs: {}, liteStats: { count: 0, files: [] }, scopeCheck: {}, diag: [] }
+  return { assemblyStep: 0, readRecord: null, repairs: {}, liteStats: { count: 0, files: [] }, scopeCheck: {}, diag: [], proposed: null, frozen: {} }
 }
 
 /** 计划存储层：缓存读、原子写、文件锁、state.json 运行区、读取记录。 */
@@ -144,7 +146,7 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
   function readRuntime(file: string): RuntimeState {
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<RuntimeState>
-      return { ...emptyRuntime(), ...parsed, repairs: parsed.repairs ?? {}, liteStats: parsed.liteStats ?? { count: 0, files: [] }, scopeCheck: parsed.scopeCheck ?? {}, diag: parsed.diag ?? [] }
+      return { ...emptyRuntime(), ...parsed, repairs: parsed.repairs ?? {}, liteStats: parsed.liteStats ?? { count: 0, files: [] }, scopeCheck: parsed.scopeCheck ?? {}, diag: parsed.diag ?? [], proposed: parsed.proposed ?? null, frozen: parsed.frozen ?? {} }
     } catch { return emptyRuntime() }
   }
   function saveRuntime(file: string, rt: RuntimeState): void {
@@ -162,6 +164,12 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
   function isReadCurrent(file: string, meta: PlanMeta): boolean {
     return readMarks.get(dirname(file)) === meta.planId + ':' + meta.planVersion + ':' + meta.planHash
   }
+  /** 读取记录三态：none 未读 / stale 过期 / current 有效。 */
+  function readStatus(file: string, meta: PlanMeta): 'none' | 'stale' | 'current' {
+    const mark = readMarks.get(dirname(file))
+    if (mark === undefined) return 'none'
+    return mark === meta.planId + ':' + meta.planVersion + ':' + meta.planHash ? 'current' : 'stale'
+  }
   /** 推进 assemblyStep（持久化，重启不丢）。 */
   function bumpStep(file: string): number {
     const rt = readRuntime(file)
@@ -170,6 +178,6 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
     return rt.assemblyStep
   }
 
-  return { withFileLock, planDir, sessionDir, planFile, stateFile, projectFile, readPlan, savePlan, readRuntime, saveRuntime, markRead, isReadCurrent, bumpStep }
+  return { withFileLock, planDir, sessionDir, planFile, stateFile, projectFile, readPlan, savePlan, readRuntime, saveRuntime, markRead, isReadCurrent, readStatus, bumpStep }
 }
 export type PlanStore = ReturnType<typeof createPlanStore>
