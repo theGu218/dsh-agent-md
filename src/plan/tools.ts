@@ -44,6 +44,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
   function applyConstraints(state: PlanState, list: any[], exec: any): string | null {
     const proj = store.readPlan(store.projectFile(host.cwdOf(exec?.agent)))
     for (const item of list) {
+      if (item.source === 'manual') return 'MANUAL_SOURCE_RESERVED'
       const w = Number(item.weight) as Weight
       const err = checkWeight(w, item, exec)
       if (err !== null) return err

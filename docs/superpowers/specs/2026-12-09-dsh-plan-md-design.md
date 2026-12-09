@@ -388,6 +388,7 @@ planmd_verify_chunk
 7. 手改 w4 立即生效，不需要二次确认；但记录 source=manual、修改前后 diff、assemblyStep、契约哈希。
 8. 任何 w4 权重或 lock 变更一律视为契约区变更：暂停当前块并进入 revising，重新批准后继续。
 9. 模型侧降权、解锁或删除 w4 一律拒绝。
+10. 工具层一律拒绝 source=manual 参数（MANUAL_SOURCE_RESERVED）；manual 来源只能由装配期外部修改检测（用户手改文件）路径认定，模型不得经工具参数自称手改。
 
 ### 5.3 要求与约束
 

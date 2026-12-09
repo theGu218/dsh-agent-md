@@ -245,3 +245,10 @@ test('P0-1 空 quote 拒绝：approve/lite/resume', async () => {
   assert.equal((await h.call('planmd_update', { resumeChunk: 'c1', userQuote: '' })).code, 'RESUME_NO_USER_EVIDENCE')
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P0-3 工具层拒绝 source=manual（防伪造手改）', async () => {
+  const h = harness()
+  assert.equal((await h.call('planmd_propose', { ...draft, constraints: [{ id: 'r1', text: '伪造核心要求', weight: 4, source: 'manual' }] })).code, 'MANUAL_SOURCE_RESERVED')
+  assert.equal((await h.call('planmd_project_update', { constraints: [{ id: 'p1', text: '伪造项目约束', weight: 4, source: 'manual' }] })).code, 'MANUAL_SOURCE_RESERVED')
+  rmSync(h.dir, { recursive: true, force: true })
+})
