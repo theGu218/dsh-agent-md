@@ -16,6 +16,7 @@
 6. 一次只执行一个活动块；完成必须有证据。
 7. 第一版不硬拦截 DSH 原生执行工具；原生绕过采用强提示与事后检测。
 8. 不做类似插件兼容、集成或冲突仲裁适配。
+9. 计划未就绪（存在阻塞问题或关键前提未通过只读体检）不得进入待批准/批准；模型不得催促用户批准（§5.6）。
 
 ## 1. 背景
 
@@ -480,6 +481,36 @@ completedRetentionSteps: 10
 ```
 
 观察期按装配步计，持久化，重启不丢。清理检查可在读取/装配/工具写入路径懒触发；实际删除必须加文件锁。注入本身只渲染待清理计数，不频繁写文件。
+## 5.6 就绪门槛与关键前提体检（v1.2.0，A+B）
+
+目标：开工前把要求理清楚；模型不得催促批准；关键前提先验证再承诺。
+
+### 就绪门槛
+
+计划"就绪"当且仅当：
+1. 无阻塞性问题（openQuestions 为空）；
+2. 所有标记 critical 的假设都已通过只读体检（status=confirmed）。
+
+未就绪的计划只能停在 clarifying，不得进入 proposed/approved。propose/revise 按就绪判定路由；approve 二次校验就绪。注入摘要在未就绪时列出缺项，并提示"先澄清/验证，不要催批准"。
+
+### 关键前提（critical 假设）
+
+1. 凡涉及环境/工具链/依赖/外部条件能否满足的假设，必须标 critical。
+2. critical 假设批准前必须用只读探针验证；体检状态与证据存运行区（state.json.assumptionChecks），不改契约哈希，验证不失效批准。
+3. confirmed 必须探针 exit 0；探针失败强制 disproven。disproven/unverified 的 critical 假设使计划不就绪。
+4. critical 分类由模型标注（规则要求环境类必标）；插件强制"标了必须验过"。分类诚实性属软约束。
+
+### 只读体检探针
+
+1. 仅允许白名单工具的只读检查：node/npm/python/python3/py/git/java/go/rustc/cargo/dotnet 的版本/帮助参数，以及 where/which 查存在。
+2. 严禁安装、改环境、任意参数；非白名单或非只读参数一律拒绝（PROBE_*）。
+3. 探针无 shell、超时 10s、输出有界；exit code 与输出作为客观证据。
+4. 体检不需要 allowVerify（只读安全）；与 chunk 验收命令（allowVerify  gated）分离。
+
+### 反催促
+
+注入规则明确：批准由用户主动给出；呈现计划后安静等待；未就绪时下一步是澄清/验证而非请求开工。lite 小改不走体检（保持轻量）。
+
 ## 6. 文件布局与格式
 
 ### 6.1 路径
@@ -583,7 +614,7 @@ session-id 必须清洗为安全路径段：
 | planmd_propose | 创建或更新草案；支持 mode=full/lite；mode 属运行区；契约区变更触发 revising；full 不能自批，lite 以用户原始指令为批准证据 |
 | planmd_approve | 提交用户批准原话与意图说明；校验真实 user/message、时序、当前计划版本；自然语言同意可算批准 |
 | planmd_revise | 契约区修订；记录原因、影响、受影响块；进入 revising/proposed |
-| planmd_update | 非契约区留痕更新，如进度、说明、证据补充；不能改目标、约束、验收、块范围 |
+| planmd_update | 非契约区留痕更新，如进度、说明、证据补充；不能改目标、约束、验收、块范围。checkAssumption 对 critical 假设做只读体检（§5.6），写运行区证据，就绪后自动 clarifying→proposed |
 | planmd_start_chunk | 启动一个依赖满足的块；要求计划 approved、无活动块，并记录范围基线 |
 | planmd_verify_chunk | 记录证据等级与自验结果；比对范围基线；L1/L2 通过可 done，纯 L3 为 done-unverified，失败/超范围则计数或 blocked。传 liteId 时验证 lite 记录：累计实际影响文件入 liteStats，超声明范围/不可逆删除或累计超限升级 full（需重新批准） |
 | planmd_project_update | 写入项目事实/约束/决定；项目 w4 必须用户证据；关键变更触发会话重新确认 |
@@ -859,6 +890,9 @@ M0 必须探测：
 30. lite 验收标准写入后冻结，只允许追加证据。
 31. 假设区属契约区；执行中新增假设触发重新确认。
 32. 手改 w4 权重/lock 视为契约变更，暂停并重新批准。
+33. 存在阻塞问题或未体检通过的 critical 假设时，propose/revise 停在 clarifying，approve 拒绝（APPROVE_NOT_READY）。
+34. critical 假设体检：非白名单/非只读探针拒绝（PROBE_*）；探针 exit≠0 不得 confirmed；体检通过且无阻塞问题后自动进入 proposed。
+35. 体检状态/证据存运行区，不改契约哈希；lite 不走体检。
 
 
 ### 12.1 关键门禁可测矩阵
@@ -909,3 +943,4 @@ M3：项目层、旧数据导入、CI 分层、打包安装验证、发布流水
 | final | 2026-12-09 | 采纳三轮评审定版：7 处必修、lite 累计门禁与验收冻结、假设入契约区、w4 权重/lock 契约化、删 keyRegionHash |
 | final-2 | 2026-12-09 | 采纳 1.0.x 方案讨论稿（1.0.1 部分）：§5.2-10 manual 信任边界、§6.1 装配同步试锁、§4.5-6 禁止动作检测边界 |
 | final-3 | 2026-12-09 | 采纳 1.0.x 方案讨论稿（1.1.0 部分）：§7.1 时序基准=事件 seq、§4.2 矩阵补全与强制接线、lite 状态门禁与验证/累计接线（§7）、verifying 瞬态、external-edit 事件、§5.5 最近引用暂缓、§5.4 相关性暂缓 |
+| final-4 | 2026-12-12 | 采纳 A+B 体验优化（1.2.0）：§0-9 就绪/反催铁律、新增 §5.6 就绪门槛与关键前提只读体检、§7 planmd_update.checkAssumption、§12-33/34/35 验收 |
