@@ -1,6 +1,6 @@
 import type { PlanState } from './types.js'
 import type { RuntimeState } from './store.js'
-import { activeChunk } from './state.js'
+import { activeChunk, planReady } from './state.js'
 import { orderReadyChunks } from './weights.js'
 
 /** 项目共识块：只渲染约束。 */
@@ -18,6 +18,8 @@ export function renderInjection(state: PlanState, rt: RuntimeState, maxChars: nu
   const act = activeChunk(state)
   if (act !== undefined) tiers.push('当前块 [' + act.id + '] ' + act.title + '（' + act.status + '）\n验收：' + act.acceptance)
   if (state.openQuestions.length > 0) tiers.push('阻塞性问题：\n' + state.openQuestions.map((q) => '- ' + q).join('\n'))
+  const rd = planReady(state, rt)
+  if (!rd.ready && (state.meta.status === 'clarifying' || state.meta.status === 'proposed')) tiers.push('⚠ 计划未就绪（先澄清/验证，不要催批准）：\n' + rd.missing.map((m) => '- ' + m).join('\n'))
   const rest = state.constraints.filter((c) => c.weight !== 4 && !c.lock)
   const ready = orderReadyChunks(state)
   const warn: string[] = []

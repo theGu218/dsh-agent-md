@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto'
 import type { PlanStore } from './store.js'
 import { pushDiag } from './store.js'
 import type { PlanState, Constraint, Chunk, Weight } from './types.js'
-import { activeChunk, canStartChunk, nextPlanStatus, nextChunkStatus } from './state.js'
+import { activeChunk, canStartChunk, nextPlanStatus, nextChunkStatus, planReady } from './state.js'
+import { validateProbe, runProbe } from './preflight.js'
 import { validateWeight, modelCanDowngrade } from './weights.js'
 import { withContractVersion, contractHash } from './contract.js'
 import { enterW0, reopenW0 } from './lifecycle.js'
@@ -138,16 +139,17 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (args.goal !== undefined) state.goal = args.goal
           if (args.nonGoals !== undefined) state.nonGoals = args.nonGoals
           if (args.constraints !== undefined) { const err = applyConstraints(state, args.constraints, exec); if (err !== null) return fail(err, '约束写入被拒：' + err) }
-          if (args.assumptions !== undefined) state.assumptions = args.assumptions.map((a: any) => ({ id: a.id ?? newId(), text: String(a.text ?? '') }))
+          if (args.assumptions !== undefined) state.assumptions = args.assumptions.map((a: any) => { const o: any = { id: a.id ?? newId(), text: String(a.text ?? '') }; if (a.critical === true) o.critical = true; return o })
           if (args.openQuestions !== undefined) state.openQuestions = args.openQuestions
           if (args.chunks !== undefined) applyChunks(state, args.chunks)
           const bumped = withContractVersion(state, oldHash)
           state.meta = bumped.meta
-          routeDraft(state, state.openQuestions.length > 0 ? 'clarifying' : 'proposed')
+          const rd = planReady(state, rt)
+          routeDraft(state, rd.ready ? 'proposed' : 'clarifying')
           state.meta.mode = 'full'
           rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
-          return ok('草案已生成（v' + state.meta.planVersion + '），等待用户批准。')
+          return ok(rd.ready ? '草案已生成（v' + state.meta.planVersion + '），等待用户批准。' : '草案未就绪：' + rd.missing.join('；') + '。先澄清/验证，不要催批准。')
         })
       } },
     { name: 'planmd_approve', description: '提交用户批准原话；校验真实用户消息/时序/版本。', parameters: { type: 'object', properties: { quote: { type: 'string' }, intent: { type: 'string' } }, required: ['quote'], additionalProperties: false },
@@ -159,6 +161,8 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           const state = store.readPlan(file)
           const rt = store.readRuntime(sf)
           if (state.meta.status !== 'proposed') return fail('NOT_PROPOSED', '当前状态不可批准。')
+          const rd = planReady(state, rt)
+          if (!rd.ready) { pushDiag(rt, rt.assemblyStep, 'APPROVE_NOT_READY'); store.saveRuntime(sf, rt); return fail('APPROVE_NOT_READY', '计划未就绪：' + rd.missing.join('；') + '。先澄清/验证，不要催批准。') }
           if (rt.proposed === null) return fail('NO_PROPOSAL', '无草案记录。')
           if (state.meta.planVersion !== rt.proposed.planVersion || state.meta.planHash !== rt.proposed.planHash) { pushDiag(rt, rt.assemblyStep, 'APPROVE_VERSION_STALE'); store.saveRuntime(sf, rt); return fail('APPROVE_VERSION_STALE', '计划已变更，旧批准失效。') }
           const quote = String(args.quote ?? '').trim()
@@ -183,26 +187,46 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           const oldHash = state.meta.planHash
           if (args.goal !== undefined) state.goal = args.goal
           if (args.constraints !== undefined) { const err = applyConstraints(state, args.constraints, exec); if (err !== null) return fail(err, '修订被拒：' + err) }
-          if (args.assumptions !== undefined) state.assumptions = args.assumptions.map((a: any) => ({ id: a.id ?? newId(), text: String(a.text ?? '') }))
+          if (args.assumptions !== undefined) state.assumptions = args.assumptions.map((a: any) => { const o: any = { id: a.id ?? newId(), text: String(a.text ?? '') }; if (a.critical === true) o.critical = true; return o })
           if (args.chunks !== undefined) applyChunks(state, args.chunks)
           const bumped = withContractVersion(state, oldHash)
           state.meta = bumped.meta
-          routeDraft(state, 'proposed')
+          const rd = planReady(state, rt)
+          routeDraft(state, rd.ready ? 'proposed' : 'clarifying')
           state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：修订（' + String(args.reason) + '），待重新批准')
           rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
-          return ok('契约已修订（v' + state.meta.planVersion + '），需重新批准。')
+          return ok(rd.ready ? '契约已修订（v' + state.meta.planVersion + '），需重新批准。' : '契约已修订（v' + state.meta.planVersion + '），未就绪：' + rd.missing.join('；'))
         })
       } },
-    { name: 'planmd_update', description: '非关键区留痕；关键区变更必须 revise；lite 验收冻结。', parameters: { type: 'object', properties: { note: { type: 'string' }, liteId: { type: 'string' }, acceptance: { type: 'string' }, resumeChunk: { type: 'string' }, reopenChunk: { type: 'string' }, userQuote: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } } }, additionalProperties: false },
+    { name: 'planmd_update', description: '非关键区留痕；关键区变更必须 revise；lite 验收冻结。', parameters: { type: 'object', properties: { note: { type: 'string' }, liteId: { type: 'string' }, acceptance: { type: 'string' }, resumeChunk: { type: 'string' }, reopenChunk: { type: 'string' }, checkAssumption: { type: 'object' }, userQuote: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } } }, additionalProperties: false },
       async execute(args: any, exec: any) {
         const { cwd, file, sf, sub } = ctxOf(exec)
         if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
         if (sub) return fail('SUBAGENT_NOT_AUTHORIZED', '子代理不能更新。')
         if (args.goal !== undefined || args.constraints !== undefined) return fail('KEY_CHANGE_REQUIRES_REVISE', '关键区变更必须 planmd_revise。')
-        return store.withFileLock(file, () => {
+        return store.withFileLock(file, async () => {
           const state = store.readPlan(file)
           const rt = store.readRuntime(sf)
+          if (args.checkAssumption !== undefined) {
+            const ca = args.checkAssumption
+            const a = state.assumptions.find((x) => x.id === String(ca.id))
+            if (a === undefined) return fail('ASSUMPTION_NOT_FOUND', '假设不存在：' + ca.id)
+            const command = String(ca.command ?? '')
+            const pargs = Array.isArray(ca.args) ? ca.args.map(String) : []
+            const verr = validateProbe(command, pargs)
+            if (verr !== null) return fail(verr, '探针非只读白名单，拒绝：' + verr)
+            const probe = await runProbe(command, pargs, cwd)
+            const claimed = ca.status === 'disproven' ? 'disproven' : 'confirmed'
+            if (claimed === 'confirmed' && probe.exitCode !== 0) { pushDiag(rt, rt.assemblyStep, 'PROBE_FAILED ' + command); store.saveRuntime(sf, rt); return fail('PROBE_FAILED', '探针未通过（exit ' + probe.exitCode + '），不能标 confirmed：' + probe.output) }
+            const status = probe.exitCode !== 0 ? 'disproven' : claimed
+            rt.assumptionChecks[a.id] = { status, command, args: pargs, exitCode: probe.exitCode, output: probe.output, atStep: rt.assemblyStep }
+            pushDiag(rt, rt.assemblyStep, '体检 [' + a.id + '] ' + status + '（' + command + ' exit ' + probe.exitCode + '）')
+            const rd = planReady(state, rt)
+            if (state.meta.status === 'clarifying' && rd.ready) planEvent(state, 'propose')
+            store.savePlan(file, state); store.saveRuntime(sf, rt)
+            return ok('前提 [' + a.id + '] 体检：' + status + '（exit ' + probe.exitCode + '）。' + (rd.ready ? '计划就绪，待用户批准。' : '仍未就绪：' + rd.missing.join('；')))
+          }
           if (args.liteId !== undefined && args.acceptance !== undefined) return fail('LITE_ACCEPTANCE_FROZEN', 'lite 验收已冻结，只能追加证据。')
           if (args.resumeChunk !== undefined) {
             const quote = String(args.userQuote ?? '')

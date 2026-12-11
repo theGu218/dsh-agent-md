@@ -363,3 +363,34 @@ test('P1-2 lite 累计超限强制 full（G20）', async () => {
   assert.equal((await h.call('planmd_verify_chunk', { id: lid, result: 'pass', liteId: lid })).code, 'LITE_FORCE_FULL')
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('A+B 就绪门槛：critical 未体检停 clarifying，approve 拒绝', async () => {
+  const h = harness()
+  await h.call('planmd_propose', { ...draft, assumptions: [{ id: 'a1', text: 'node 可用', critical: true }] })
+  const s = h.store.readPlan(h.store.planFile(h.dir, 's'))
+  assert.equal(s.meta.status, 'clarifying')
+  assert.equal((await h.call('planmd_approve', { quote: '可以，按这个做' })).code, 'NOT_PROPOSED')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('A+B checkAssumption 只读体检通过后自动就绪并可批准', async () => {
+  const h = harness()
+  await h.call('planmd_propose', { ...draft, assumptions: [{ id: 'a1', text: 'node 可用', critical: true }] })
+  assert.equal((await h.call('planmd_update', { checkAssumption: { id: 'a1', command: 'npm', args: ['install', 'x'] } })).code, 'PROBE_ARGS_NOT_READONLY')
+  const r = await h.call('planmd_update', { checkAssumption: { id: 'a1', command: 'node', args: ['--version'], status: 'confirmed' } })
+  assert.equal(r.ok, true)
+  const s = h.store.readPlan(h.store.planFile(h.dir, 's'))
+  assert.equal(s.meta.status, 'proposed')
+  assert.equal((await h.call('planmd_approve', { quote: '可以，按这个做' })).ok, true)
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('A+B 探针失败不得 confirmed（where 查不存在工具）', async () => {
+  const h = harness()
+  await h.call('planmd_propose', { ...draft, assumptions: [{ id: 'a1', text: '某工具可用', critical: true }] })
+  const r = await h.call('planmd_update', { checkAssumption: { id: 'a1', command: 'where', args: ['definitely-not-a-tool-xyz'], status: 'confirmed' } })
+  assert.equal(r.code, 'PROBE_FAILED')
+  const s = h.store.readPlan(h.store.planFile(h.dir, 's'))
+  assert.equal(s.meta.status, 'clarifying')
+  rmSync(h.dir, { recursive: true, force: true })
+})
