@@ -2,6 +2,32 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.0] - 2026-12-12
+
+### Added
+
+- **A+B 就绪门槛与关键前提只读体检**（设计稿 §5.6）：
+  - 假设可标 critical（环境/工具链/依赖类必标）；计划"就绪"= 无阻塞问题 + 所有 critical 假设体检 confirmed。
+  - 未就绪停在 clarifying；propose/revise 按就绪路由，approve 二次校验（APPROVE_NOT_READY）。
+  - planmd_update 新增 checkAssumption：只读探针（白名单工具查版本 / where·which 查存在），严禁安装或改环境；confirmed 必须 exit 0，探针失败强制 disproven；体检通过且无阻塞问题后自动 clarifying→proposed。
+  - 体检状态/证据存运行区 assumptionChecks，不改契约哈希（旧计划兼容）。
+- **反催促规则**（注入规则 10–12）：不催批准、呈现后安静等待；未就绪先澄清/验证；装软件/改环境/删文件等高风险动作必须先问；调研默认只读、有界。
+- 注入摘要在未就绪时列出缺项并提示"先澄清/验证，不要催批准"。
+
+### Tests
+
+- 71 项 plan 测试全绿（新增探针校验/就绪判定/critical 往返/就绪门槛/体检自动就绪/探针失败拒绝）。
+- 真实 DSH + 真实模型两轮 headless E2E：critical 假设先只读体检（node --version → v24.21.0 confirmed）→ 自动 proposed、模型不催不装；恢复会话 approve→执行→completed（L1）。证据入仓 docs/evidence/。
+
+### Docs
+
+- 设计稿修订 final-4（§0-9 就绪/反催铁律、§5.6、§7 checkAssumption、§12-33/34/35）。
+- 配套 AGENTS.md 模板（docs/templates/AGENTS-for-dsh.md）：软约束层，与插件硬卡互补。
+
+### Notes
+
+- lite 小改不走体检（保持轻量）；critical 分类诚实性属软约束；原生工具硬拦截仍为后续宿主级增强。
+
 ## [1.1.0] - 2026-12-09
 
 ### Fixed
