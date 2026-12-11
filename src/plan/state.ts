@@ -1,4 +1,5 @@
 import type { PlanState, PlanStatus, Chunk, ChunkStatus } from './types.js'
+import type { RuntimeState } from './store.js'
 
 /** 计划状态转换矩阵（spec §4.2）；非法转移返回 null。 */
 const PLAN_MATRIX: Record<PlanStatus, Partial<Record<string, PlanStatus>>> = {
@@ -28,6 +29,18 @@ const CHUNK_MATRIX: Record<ChunkStatus, Partial<Record<string, ChunkStatus>>> = 
 }
 export function nextChunkStatus(current: ChunkStatus, event: string): ChunkStatus | null {
   return CHUNK_MATRIX[current]?.[event] ?? null
+}
+
+/** 就绪判定（spec §5.6）：无阻塞问题 + 所有 critical 假设体检 confirmed。 */
+export function planReady(state: PlanState, rt: RuntimeState): { ready: boolean, missing: string[] } {
+  const missing: string[] = []
+  if (state.openQuestions.length > 0) missing.push('阻塞性问题 ' + state.openQuestions.length + ' 个')
+  for (const a of state.assumptions) {
+    if (a.critical !== true) continue
+    const chk = rt.assumptionChecks[a.id]
+    if (chk === undefined || chk.status !== 'confirmed') missing.push('关键前提 [' + a.id + '] ' + a.text + '（' + (chk?.status ?? 'unverified') + '）')
+  }
+  return { ready: missing.length === 0, missing }
 }
 
 /** 唯一活动块（active 或 verifying 之一）。 */

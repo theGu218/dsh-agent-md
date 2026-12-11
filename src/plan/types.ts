@@ -37,10 +37,21 @@ export interface Constraint {
   quote: string
 }
 
-/** 假设；整体属契约区（spec T3）。 */
+/** 假设；正文属契约区（spec T3）；critical 标记关键前提（§5.6），体检状态/证据属运行区。 */
 export interface Assumption {
   id: string
   text: string
+  critical?: boolean
+}
+
+/** 关键前提只读体检记录（运行区，spec §5.6）。 */
+export interface AssumptionCheck {
+  status: 'unverified' | 'confirmed' | 'disproven'
+  command: string
+  args: string[]
+  exitCode: number
+  output: string
+  atStep: number
 }
 
 /** 范围合同（spec §4.5）。 */

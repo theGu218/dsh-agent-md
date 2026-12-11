@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { parsePlan, serializePlan, emptyPlan } from './format.js'
 import { sanitizeSessionId } from './paths.js'
 import { boundMap } from '../util.js'
-import type { PlanState, PlanMeta } from './types.js'
+import type { PlanState, PlanMeta, AssumptionCheck } from './types.js'
 
 const DEFAULT_DIR = '.planmd'
 const MAX_CACHE_FILES = 256
@@ -24,9 +24,10 @@ export interface RuntimeState {
   diag: string[]
   proposed: { step: number, seqBaseline: number, planVersion: number, planHash: string } | null
   frozen: Record<string, { acceptance: string, scope: string, baseline: string | null }>
+  assumptionChecks: Record<string, AssumptionCheck>
 }
 export function emptyRuntime(): RuntimeState {
-  return { assemblyStep: 0, readRecord: null, repairs: {}, liteStats: { count: 0, files: [] }, scopeCheck: {}, diag: [], proposed: null, frozen: {} }
+  return { assemblyStep: 0, readRecord: null, repairs: {}, liteStats: { count: 0, files: [] }, scopeCheck: {}, diag: [], proposed: null, frozen: {}, assumptionChecks: {} }
 }
 
 /** 有界诊断落盘（最近 50 条，带 assemblyStep）。 */
@@ -167,7 +168,7 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
   function readRuntime(file: string): RuntimeState {
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<RuntimeState>
-      return { ...emptyRuntime(), ...parsed, repairs: parsed.repairs ?? {}, liteStats: parsed.liteStats ?? { count: 0, files: [] }, scopeCheck: parsed.scopeCheck ?? {}, diag: parsed.diag ?? [], proposed: parsed.proposed ?? null, frozen: parsed.frozen ?? {} }
+      return { ...emptyRuntime(), ...parsed, repairs: parsed.repairs ?? {}, liteStats: parsed.liteStats ?? { count: 0, files: [] }, scopeCheck: parsed.scopeCheck ?? {}, diag: parsed.diag ?? [], proposed: parsed.proposed ?? null, frozen: parsed.frozen ?? {}, assumptionChecks: parsed.assumptionChecks ?? {} }
     } catch { return emptyRuntime() }
   }
   function saveRuntime(file: string, rt: RuntimeState): void {

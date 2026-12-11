@@ -80,9 +80,9 @@ export function parsePlan(md: string): PlanState {
       continue
     }
     if (section === '假设') {
-      const am = /<!--a:(\S+)-->/.exec(line)
+      const am = /<!--a:(\S+)([^>]*)-->/.exec(line)
       const text = line.replace(/^- /, '').replace(/<!--a:.*-->/, '').trim()
-      if (text) state.assumptions.push({ id: am ? am[1] : 'hw' + (++hw), text })
+      if (text) { const a: Assumption = { id: am ? am[1] : 'hw' + (++hw), text }; if (am && flag(am[2], 'critical')) a.critical = true; state.assumptions.push(a) }
       continue
     }
     if (section === '待澄清') {
@@ -189,7 +189,7 @@ export function serializePlan(state: PlanState): string {
     if (c.reason) meta += ' reason="' + c.reason + '"'
     return '- ' + c.text + ' ' + meta + '-->'
   }))
-  sec('假设', state.assumptions.map((a) => a.id.startsWith('hw') ? '- ' + a.text : '- ' + a.text + ' <!--a:' + a.id + '-->'))
+  sec('假设', state.assumptions.map((a) => a.id.startsWith('hw') ? '- ' + a.text : '- ' + a.text + ' <!--a:' + a.id + (a.critical ? ' critical' : '') + '-->'))
   sec('待澄清', state.openQuestions.length ? state.openQuestions.map((t) => '- ' + t) : ['- 无阻塞性问题。'])
   const active = state.chunks.filter((c) => c.weight !== 0)
   const w0 = state.chunks.filter((c) => c.weight === 0)
