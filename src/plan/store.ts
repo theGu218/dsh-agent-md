@@ -133,7 +133,7 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
     const hit = cache.get(file)
     if (hit !== undefined && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
       cache.delete(file); cache.set(file, hit)
-      return hit.state
+      return structuredClone(hit.state)
     }
     let text = ''
     try { text = readFileSync(file, 'utf8') } catch (err) {
@@ -144,7 +144,7 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
     const state = parsePlan(text)
     cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, state })
     boundMap(cache, MAX_CACHE_FILES)
-    return state
+    return structuredClone(state)
   }
 
   function atomicWrite(file: string, text: string): void {

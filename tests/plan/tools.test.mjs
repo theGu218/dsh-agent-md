@@ -443,3 +443,14 @@ test('R5 resetSession 需用户证据并重置初始态', async () => {
   assert.equal(s2.chunks.length, 0)
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P0-1 失败 propose 不污染内存缓存', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  const file = h.store.planFile(h.dir, 's')
+  const before = h.store.readPlan(file).goal
+  const r = await h.call('planmd_propose', { goal: ['脏目标'], constraints: [{ id: 'r1', text: 'c', weight: 4 }] })
+  assert.equal(r.code, 'W4_NO_USER_EVIDENCE')
+  assert.deepEqual(h.store.readPlan(file).goal, before)
+  rmSync(h.dir, { recursive: true, force: true })
+})
