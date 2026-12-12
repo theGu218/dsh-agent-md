@@ -215,7 +215,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           return ok(rd.ready ? '契约已修订（v' + state.meta.planVersion + '），需重新批准。' : '契约已修订（v' + state.meta.planVersion + '），未就绪：' + rd.missing.join('；'))
         })
       } },
-    { name: 'planmd_update', description: '非关键区留痕；关键区变更必须 revise；lite 验收冻结。', parameters: { type: 'object', properties: { note: { type: 'string' }, liteId: { type: 'string' }, acceptance: { type: 'string' }, resumeChunk: { type: 'string' }, reopenChunk: { type: 'string' }, checkAssumption: { type: 'object' }, userQuote: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } } }, additionalProperties: false },
+    { name: 'planmd_update', description: '非关键区留痕；关键区变更必须 revise；lite 验收冻结。', parameters: { type: 'object', properties: { note: { type: 'string' }, liteId: { type: 'string' }, acceptance: { type: 'string' }, resumeChunk: { type: 'string' }, reopenChunk: { type: 'string' }, checkAssumption: { type: 'object' }, acknowledgeEdit: { type: 'boolean' }, resetSession: { type: 'boolean' }, userQuote: { type: 'string' }, goal: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'object' } } }, additionalProperties: false },
       async execute(args: any, exec: any) {
         const { cwd, file, sf, sub } = ctxOf(exec)
         if (cwd === '') return fail('NO_CWD', '拿不到工作目录。')
@@ -224,6 +224,22 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
         return store.withFileLock(file, async () => {
           const state = store.readPlan(file)
           const rt = store.readRuntime(sf)
+          if (args.acknowledgeEdit === true) {
+            if (state.meta.planHash === '' || contractHash(state) === state.meta.planHash) return fail('NO_EXTERNAL_EDIT', '当前无工具外修改，无需 acknowledgeEdit。', '若计划 blocked 但非手改，用 planmd_revise 重提。')
+            const bumped = withContractVersion(state, state.meta.planHash)
+            state.meta = bumped.meta
+            routeDraft(state, 'proposed')
+            state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：接受工具外修改，契约更新，待重新批准')
+            rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
+            store.savePlan(file, state); store.saveRuntime(sf, rt)
+            return ok('已接受手改，计划回到 proposed（v' + state.meta.planVersion + '），请用户重新批准。')
+          }
+          if (args.resetSession === true) {
+            const quote = String(args.userQuote ?? '')
+            if (quote.trim() === '' || !host.userMessages(exec?.agent).some((m) => normText(m.text).includes(normText(quote)))) return fail('RESET_NO_USER_EVIDENCE', '重置会话必须用户原话证据。', '出口：请用户明确说重置计划等，再附原话调用。')
+            store.resetSession(file, sf)
+            return ok('会话计划已重置为初始状态。')
+          }
           if (args.checkAssumption !== undefined) {
             const ca = args.checkAssumption
             const a = state.assumptions.find((x) => x.id === String(ca.id))

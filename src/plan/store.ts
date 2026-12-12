@@ -200,6 +200,13 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
     return rt.assemblyStep
   }
 
-  return { withFileLock, tryWithFileLockSync, planDir, sessionDir, planFile, stateFile, projectFile, readPlan, savePlan, readRuntime, saveRuntime, markRead, isReadCurrent, readStatus, bumpStep }
+  /** 安全重置本会话：清读取记录 + plan.md/state.json 回初始态（spec §5.7）。 */
+  function resetSession(file: string, sf: string): void {
+    readMarks.delete(dirname(file))
+    savePlan(file, emptyPlan('plan'))
+    saveRuntime(sf, emptyRuntime())
+  }
+
+  return { withFileLock, tryWithFileLockSync, planDir, sessionDir, planFile, stateFile, projectFile, readPlan, savePlan, readRuntime, saveRuntime, markRead, isReadCurrent, readStatus, bumpStep, resetSession }
 }
 export type PlanStore = ReturnType<typeof createPlanStore>

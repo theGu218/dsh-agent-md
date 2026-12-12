@@ -409,3 +409,37 @@ test('R2 w4 原话空白规范化匹配', async () => {
   assert.equal(r.ok, true)
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('R4 acknowledgeEdit 接受手改→proposed 且哈希一致', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  const file = h.store.planFile(h.dir, 's')
+  const s0 = h.store.readPlan(file); s0.goal = ['手改目标']; h.store.savePlan(file, s0)
+  const r = await h.call('planmd_update', { acknowledgeEdit: true })
+  assert.equal(r.ok, true)
+  const s2 = h.store.readPlan(file)
+  assert.equal(s2.meta.status, 'proposed')
+  const { contractHash } = await import('../../dist/plan/contract.js')
+  assert.equal(s2.meta.planHash, contractHash(s2))
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('R4 无手改时 acknowledgeEdit 拒绝', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  assert.equal((await h.call('planmd_update', { acknowledgeEdit: true })).code, 'NO_EXTERNAL_EDIT')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('R5 resetSession 需用户证据并重置初始态', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  assert.equal((await h.call('planmd_update', { resetSession: true, userQuote: '' })).code, 'RESET_NO_USER_EVIDENCE')
+  assert.equal((await h.call('planmd_update', { resetSession: true, userQuote: '不存在的话' })).code, 'RESET_NO_USER_EVIDENCE')
+  const r = await h.call('planmd_update', { resetSession: true, userQuote: '可以，按这个做' })
+  assert.equal(r.ok, true)
+  const s2 = h.store.readPlan(h.store.planFile(h.dir, 's'))
+  assert.equal(s2.meta.status, 'none')
+  assert.equal(s2.chunks.length, 0)
+  rmSync(h.dir, { recursive: true, force: true })
+})
