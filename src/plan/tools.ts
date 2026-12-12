@@ -150,7 +150,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
             if (!['none', 'clarifying', 'proposed', 'approved', 'completed'].includes(state.meta.status)) return fail('LITE_STATUS_INVALID', '当前计划状态（' + state.meta.status + '）不允许 lite；请先处理当前计划。')
             const quote = String(args.userQuote ?? '')
             if (quote.trim() === '') return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据（空 quote 拒绝）。')
-            if (!host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据。')
+            if (!host.userMessages(exec?.agent).some((m) => normText(m.text).includes(normText(quote)))) return fail('LITE_NO_USER_EVIDENCE', 'lite 必须用户原始指令证据。')
             const declared = Array.isArray(args.files) ? args.files.map(String) : []
             const liteRec = { id: newId(), goal: String(args.goal ?? ''), acceptance: String(args.acceptance ?? ''), approvalQuote: quote, evidence: [], atStep: rt.assemblyStep, files: declared }
             state.liteRecords.push(liteRec)
@@ -275,7 +275,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (args.resumeChunk !== undefined) {
             const quote = String(args.userQuote ?? '')
             if (quote.trim() === '') return fail('RESUME_NO_USER_EVIDENCE', '恢复暂停块必须用户原话证据（空 quote 拒绝）。')
-            if (!host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('RESUME_NO_USER_EVIDENCE', '恢复暂停块必须用户原话证据。')
+            if (!host.userMessages(exec?.agent).some((m) => normText(m.text).includes(normText(quote)))) return fail('RESUME_NO_USER_EVIDENCE', '恢复暂停块必须用户原话证据。')
             const c = state.chunks.find((x) => x.id === args.resumeChunk)
             if (c === undefined || (c.status !== 'blocked' && c.status !== 'partial')) return fail('NOT_RESUMABLE', '块不在 blocked/partial 态。')
             chunkEvent(c, 'resume')
@@ -287,7 +287,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           }
           if (args.reopenChunk !== undefined) {
             const quote = String(args.userQuote ?? '')
-            if (quote.trim() === '' || !host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('REOPEN_NO_USER_EVIDENCE', 'reopen 必须用户原话证据。')
+            if (quote.trim() === '' || !host.userMessages(exec?.agent).some((m) => normText(m.text).includes(normText(quote)))) return fail('REOPEN_NO_USER_EVIDENCE', 'reopen 必须用户原话证据。')
             const prevMeta = { ...state.meta }
             const c = reopenW0(state, String(args.reopenChunk))
             if (c === null) return fail('REOPEN_NOT_AVAILABLE', '该项不是 w0 或已清理只剩 tombstone；请基于 tombstone 新建块（propose/revise）。')
@@ -333,6 +333,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
         return store.withFileLock(file, async () => {
           const state = store.readPlan(file)
           const rt = store.readRuntime(sf)
+          if (args.verify !== undefined && !allowVerify) return fail('VERIFY_DISABLED', '真实验收命令未启用（allowVerify=false），不能假装跑过测试。', '出口：去掉 verify 参数走范围/人工自验，或请用户开启 allowVerify。')
           if (args.liteId !== undefined) {
             const rec = state.liteRecords.find((r) => r.id === String(args.liteId))
             if (rec === undefined) return fail('LITE_NOT_FOUND', 'lite 记录不存在。')
@@ -444,5 +445,12 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
         })
       } },
   ]
-  return { definitions }
+  const guarded = definitions.map((d) => ({ ...d, execute: async (args: any, exec: any) => {
+    try { return await d.execute(args, exec) } catch (e) {
+      const m = String((e as Error)?.message ?? e)
+      if (m.startsWith('ILLEGAL_PLAN_TRANSITION') || m.startsWith('ILLEGAL_CHUNK_TRANSITION')) return fail('STATE_TRANSITION_INVALID', m, '出口：planmd_read 查看当前状态，按合法事件推进；勿绕开插件。')
+      throw e
+    }
+  } }))
+  return { definitions: guarded }
 }

@@ -631,7 +631,7 @@ session-id 必须清洗为安全路径段：
 | planmd_revise | 契约区修订；记录原因、影响、受影响块；进入 revising/proposed |
 | planmd_update | 非契约区留痕更新，如进度、说明、证据补充；不能改目标、约束、验收、块范围。checkAssumption 对 critical 假设做只读体检（§5.6），写运行区证据，就绪后自动 clarifying→proposed。acknowledgeEdit 接受工具外手改并重批（§6.3-7）；resetSession 需用户原话证据重置会话（§5.7） |
 | planmd_start_chunk | 启动一个依赖满足的块；要求计划 approved、无活动块，并记录范围基线 |
-| planmd_verify_chunk | 记录证据等级与自验结果；比对范围基线；L1/L2 通过可 done，纯 L3 为 done-unverified，失败/超范围则计数或 blocked。传 liteId 时验证 lite 记录：累计实际影响文件入 liteStats，超声明范围/不可逆删除或累计超限升级 full（需重新批准） |
+| planmd_verify_chunk | 记录证据等级与自验结果；比对范围基线；L1/L2 通过可 done，纯 L3 为 done-unverified，失败/超范围则计数或 blocked。传 liteId 时验证 lite 记录：累计实际影响文件入 liteStats，超声明范围/不可逆删除或累计超限升级 full（需重新批准）。allowVerify=false 时显式传 verify 一律拒绝 VERIFY_DISABLED，不静默标 done |
 | planmd_project_update | 写入项目事实/约束/决定；项目 w4 必须用户证据；关键变更触发会话重新确认 |
 | planmd_import_legacy | 显式导入旧 agent-md 的事实/约束/决定；不自动迁移任务状态；导入项最高 w3 |
 

@@ -506,3 +506,21 @@ test('P0-3 执行中 revise→partial→重批→重启完成', async () => {
   assert.equal(h.store.readPlan(h.store.planFile(h.dir, 's')).chunks[0].status, 'active')
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P1-2 allowVerify=false 传 verify 显式拒绝', async () => {
+  const h = harness()
+  await h.call('planmd_propose', draft)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  await h.call('planmd_start_chunk', { id: 'c1' })
+  const r = await h.call('planmd_verify_chunk', { id: 'c1', result: 'pass', verify: { command: 'npm', args: ['test'] } })
+  assert.equal(r.code, 'VERIFY_DISABLED')
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('P2-3 lite 原话空白规范化匹配', async () => {
+  const h = harness({ msgs: [{ text: '可以 按这个做', step: 1 }] })
+  const r = await h.call('planmd_propose', { mode: 'lite', goal: '小改', acceptance: 'a', userQuote: '可以  按这个做' })
+  assert.equal(r.ok, true)
+  rmSync(h.dir, { recursive: true, force: true })
+})
