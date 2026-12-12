@@ -127,3 +127,12 @@ test('R6 规则含反绕开条款', () => {
   assert.ok(rules.includes('严禁绕开') && rules.includes('hint'))
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P2-2 注入预算总长不超 maxChars（含项目共识）', async () => {
+  const h = harness({ maxPromptChars: 80 })
+  const call = (n, a = {}) => h.reg.get(n).execute(a, { agent: h.agent })
+  await call('planmd_project_update', { constraints: [{ id: 'p1', text: '很长的项目共识'.repeat(20), weight: 3, reason: 'r' }] })
+  await call('planmd_propose', { goal: ['g'], constraints: [{ id: 'r1', text: '核心'.repeat(30), weight: 4, quote: '可以，按这个做' }] })
+  assert.ok(h.mem().length <= 80)
+  rmSync(h.dir, { recursive: true, force: true })
+})

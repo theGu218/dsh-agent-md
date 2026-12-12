@@ -6,7 +6,7 @@
 import { createPlanStore, pushDiag } from './store.js'
 import { createPlanHost } from './plan-host.js'
 import { createPlanTools } from './tools.js'
-import { renderInjection, renderProject } from './render.js'
+import { renderInjection, renderProject, clipToBudget } from './render.js'
 import { PLAN_RULES_TEXT } from './rules.js'
 import { contractHash } from './contract.js'
 import { cleanupW0 } from './lifecycle.js'
@@ -78,10 +78,13 @@ export function apply(ctx: any, config: any): void {
         const ctxText = host.recentContext(agent)
         log('info', 'dsh-plan-md: 读到历史文本 ' + ctxText.length + ' 字（相关性/证据校验可用）')
       }
-      const projectBlock = renderProject(store.readPlan(store.projectFile(cwd)))
+      let projectBlock = renderProject(store.readPlan(store.projectFile(cwd)))
+      if (maxChars > 0 && projectBlock.length > Math.floor(maxChars * 0.4)) projectBlock = clipToBudget(projectBlock, Math.floor(maxChars * 0.4))
       const sessionBudget = maxChars > 0 ? Math.max(1, maxChars - projectBlock.length - 1) : 0
       const sessionText = renderInjection(state, rt, sessionBudget)
-      return projectBlock === '' ? sessionText : projectBlock + '\n' + sessionText
+      let total = projectBlock === '' ? sessionText : projectBlock + '\n' + sessionText
+      if (maxChars > 0 && total.length > maxChars) total = clipToBudget(total, maxChars)
+      return total
     } catch (err) {
       log('warn', 'dsh-plan-md: 渲染计划失败', err)
       return ''

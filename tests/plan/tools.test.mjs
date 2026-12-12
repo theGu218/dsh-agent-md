@@ -524,3 +524,12 @@ test('P2-3 lite 原话空白规范化匹配', async () => {
   assert.equal(r.ok, true)
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P2-2 state.json 损坏失败关闭不静默覆盖', () => {
+  const h = harness()
+  const sf = h.store.stateFile(h.dir, 's')
+  mkdirSync(join(h.dir, '.planmd', 's'), { recursive: true })
+  writeFileSync(sf, '{invalid')
+  assert.throws(() => h.store.readRuntime(sf))
+  rmSync(h.dir, { recursive: true, force: true })
+})

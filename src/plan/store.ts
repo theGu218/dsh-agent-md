@@ -166,10 +166,19 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
   }
 
   function readRuntime(file: string): RuntimeState {
+    let text: string
+    try { text = readFileSync(file, 'utf8') } catch (err) {
+      if (errCode(err) === 'ENOENT') return emptyRuntime()
+      ioWarn(file, err)
+      throw new Error('读取 state.json 失败（' + errCode(err) + '），已中止避免覆盖：' + file)
+    }
     try {
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<RuntimeState>
+      const parsed = JSON.parse(text) as Partial<RuntimeState>
       return { ...emptyRuntime(), ...parsed, repairs: parsed.repairs ?? {}, liteStats: parsed.liteStats ?? { count: 0, files: [] }, scopeCheck: parsed.scopeCheck ?? {}, diag: parsed.diag ?? [], proposed: parsed.proposed ?? null, frozen: parsed.frozen ?? {}, assumptionChecks: parsed.assumptionChecks ?? {} }
-    } catch { return emptyRuntime() }
+    } catch (err) {
+      ioWarn(file, err)
+      throw new Error('state.json 损坏，已中止避免覆盖：' + file)
+    }
   }
   function saveRuntime(file: string, rt: RuntimeState): void {
     atomicWrite(file, JSON.stringify(rt, null, 2))

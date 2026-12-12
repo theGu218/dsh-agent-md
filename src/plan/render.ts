@@ -3,6 +3,15 @@ import type { RuntimeState } from './store.js'
 import { activeChunk, planReady } from './state.js'
 import { orderReadyChunks } from './weights.js'
 
+/** 安全截断到预算：预算不足容纳后缀时硬切，绝不产生负索引。 */
+export function clipToBudget(text: string, budget: number): string {
+  if (budget <= 0) return ''
+  if (text.length <= budget) return text
+  const suffix = '\n…（用 planmd_read 看全文）'
+  if (budget <= suffix.length) return text.slice(0, budget)
+  return text.slice(0, budget - suffix.length) + suffix
+}
+
 /** 项目共识块：只渲染约束。 */
 export function renderProject(state: PlanState): string {
   if (state.constraints.length === 0) return ''
@@ -42,7 +51,7 @@ export function renderInjection(state: PlanState, rt: RuntimeState, maxChars: nu
     // 按优先级保留：逐层丢弃低优先级 tier，最后硬切。
     while (tiers.length > 1 && tiers.join('\n\n').length > maxChars) tiers.pop()
     text = tiers.join('\n\n')
-    if (text.length > maxChars) text = text.slice(0, maxChars - 12) + '\n…（用 planmd_read 看全文）'
+    if (text.length > maxChars) text = clipToBudget(text, maxChars)
   }
   return text
 }
