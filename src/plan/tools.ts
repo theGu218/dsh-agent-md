@@ -338,7 +338,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
             const rec = state.liteRecords.find((r) => r.id === String(args.liteId))
             if (rec === undefined) return fail('LITE_NOT_FOUND', 'lite 记录不存在。')
             const lf = rt.frozen['lite:' + rec.id]
-            const sc = checkScope(cwd, rec.files ?? [], [], [], lf?.baseline ?? null)
+            const sc = checkScope(cwd, rec.files ?? [], [], ['删除文件'], lf?.baseline ?? null)
             if (!sc.unverified) {
               for (const f of sc.changed) if (!rt.liteStats.files.includes(f)) rt.liteStats.files.push(f)
               if (sc.outOfScope.length > 0 || sc.deleted.length > 0) {
