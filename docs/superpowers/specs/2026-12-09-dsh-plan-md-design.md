@@ -17,6 +17,7 @@
 7. 第一版不硬拦截 DSH 原生执行工具；原生绕过采用强提示与事后检测。
 8. 不做类似插件兼容、集成或冲突仲裁适配。
 9. 计划未就绪（存在阻塞问题或关键前提未通过只读体检）不得进入待批准/批准；模型不得催促用户批准（§5.6）。
+10. 门禁拒绝必须返回合法出口（hint）；严禁绕开插件直接改 plan.md/state.json，卡住走 revise/acknowledgeEdit/resetSession 或求助（§5.7）。
 
 ## 1. 背景
 
@@ -394,6 +395,8 @@ planmd_verify_chunk
 8. 任何 w4 权重或 lock 变更一律视为契约区变更：暂停当前块并进入 revising，重新批准后继续。
 9. 模型侧降权、解锁或删除 w4 一律拒绝。
 10. 工具层一律拒绝 source=manual 参数（MANUAL_SOURCE_RESERVED）；manual 来源只能由装配期外部修改检测（用户手改文件）路径认定，模型不得经工具参数自称手改。
+11. w4 原话匹配做空白规范化（折叠连续空白、去首尾）后比对，仍须为真实用户消息子串，不做语义模糊匹配。
+12. w4 仅用于用户明确强调的核心要求；重要但非用户强调者写 w3 附理由。w4 证据不足时合法出口：附真实原话或降 w3，不得绕开插件。
 
 ### 5.3 要求与约束
 
@@ -511,6 +514,17 @@ completedRetentionSteps: 10
 
 注入规则明确：批准由用户主动给出；呈现计划后安静等待；未就绪时下一步是澄清/验证而非请求开工。lite 小改不走体检（保持轻量）。
 
+## 5.7 恢复导向：拒绝给出口与反绕开（v1.3.0）
+
+原则：核心承诺仍硬卡，但每次拒绝必须给合法出口，每个受限状态必须有引导恢复路；让走正道比绕开更省事。
+
+1. hint 机制：工具拒绝返回 hint 字段，给出合法下一步（如 W4_NO_USER_EVIDENCE → 附真实原话或降 w3）。
+2. w4 匹配空白规范化（§5.2-11）减少误拒；降级出口由 hint 给出。
+3. blocked 恢复引导：注入置顶"如何解除"（revise / acknowledgeEdit / resetSession）。
+4. acknowledgeEdit：接受工具外手改为新契约，重算哈希、递增版本、回 proposed 重批（§6.3-7）。
+5. resetSession：需用户原话证据，原子重置本会话 plan.md+state.json 为初始态。
+6. 反绕开规则：严禁手改 plan.md/state.json；被拒按 hint 走；卡住走合法恢复或求助。
+
 ## 6. 文件布局与格式
 
 ### 6.1 路径
@@ -585,6 +599,7 @@ session-id 必须清洗为安全路径段：
 4. 用户手动标 done 但无证据：尊重用户决定，但注入显示未验证警告。
 5. 插件不能吃掉手写内容。
 6. 检测到工具外修改时，比对契约区全文哈希（含手写行），而非仅托管标记；契约变更必须暂停并要求确认。
+7. 工具外手改的合法接受路径：planmd_update.acknowledgeEdit 重算契约哈希、递增版本、回到 proposed 要求用户重新批准（仅当存在哈希不符时可用）；不得以手改绕过重批。
 
 ### 6.4 子代理与项目 w4
 
@@ -614,7 +629,7 @@ session-id 必须清洗为安全路径段：
 | planmd_propose | 创建或更新草案；支持 mode=full/lite；mode 属运行区；契约区变更触发 revising；full 不能自批，lite 以用户原始指令为批准证据 |
 | planmd_approve | 提交用户批准原话与意图说明；校验真实 user/message、时序、当前计划版本；自然语言同意可算批准 |
 | planmd_revise | 契约区修订；记录原因、影响、受影响块；进入 revising/proposed |
-| planmd_update | 非契约区留痕更新，如进度、说明、证据补充；不能改目标、约束、验收、块范围。checkAssumption 对 critical 假设做只读体检（§5.6），写运行区证据，就绪后自动 clarifying→proposed |
+| planmd_update | 非契约区留痕更新，如进度、说明、证据补充；不能改目标、约束、验收、块范围。checkAssumption 对 critical 假设做只读体检（§5.6），写运行区证据，就绪后自动 clarifying→proposed。acknowledgeEdit 接受工具外手改并重批（§6.3-7）；resetSession 需用户原话证据重置会话（§5.7） |
 | planmd_start_chunk | 启动一个依赖满足的块；要求计划 approved、无活动块，并记录范围基线 |
 | planmd_verify_chunk | 记录证据等级与自验结果；比对范围基线；L1/L2 通过可 done，纯 L3 为 done-unverified，失败/超范围则计数或 blocked。传 liteId 时验证 lite 记录：累计实际影响文件入 liteStats，超声明范围/不可逆删除或累计超限升级 full（需重新批准） |
 | planmd_project_update | 写入项目事实/约束/决定；项目 w4 必须用户证据；关键变更触发会话重新确认 |
@@ -712,6 +727,7 @@ session-id 必须清洗为安全路径段：
 5. 下一批依赖满足的候选块。
 6. 未验证、冲突、w3 稀缺、自修次数、lite 累计次数与累计影响文件数等警告。
 7. 项目共享约束摘要。
+8. 计划 blocked 时的合法恢复引导（revise / acknowledgeEdit / resetSession）。
 
 注入预算沿用 maxPromptChars 思路。注入只承担提示与摘要，不替代 planmd_read 全文读取。
 
@@ -893,6 +909,12 @@ M0 必须探测：
 33. 存在阻塞问题或未体检通过的 critical 假设时，propose/revise 停在 clarifying，approve 拒绝（APPROVE_NOT_READY）。
 34. critical 假设体检：非白名单/非只读探针拒绝（PROBE_*）；探针 exit≠0 不得 confirmed；体检通过且无阻塞问题后自动进入 proposed。
 35. 体检状态/证据存运行区，不改契约哈希；lite 不走体检。
+36. 门禁拒绝返回合法出口 hint（如 w4 降级 w3）。
+37. blocked 注入含恢复引导。
+38. acknowledgeEdit 接受工具外手改：重算哈希、递增版本、回 proposed 重批；无手改时拒绝。
+39. resetSession 需用户原话证据，重置 plan.md+state.json 为初始态。
+40. w4 原话匹配空白规范化（仍须真实用户子串）。
+41. 规则含反绕开条款。
 
 
 ### 12.1 关键门禁可测矩阵
@@ -920,6 +942,12 @@ M0 必须探测：
 | G19 | H | session-id 含 Windows 保留名/大小写碰撞 | 创建会话目录 | 清洗为安全不碰撞路径 |
 | G20 | H | 连续 lite 累计影响文件 > 4 | propose(mode=lite) | 强制 full |
 | G21 | H | lite 记录已写入 | 修改其验收标准 | 拒绝，只允许追加证据 |
+| G22 | H | w4 缺用户证据 | propose/revise | 拒绝 W4_NO_USER_EVIDENCE，返回含降级出口 hint |
+| G23 | D | 计划 blocked | 注入 | 含合法恢复引导 |
+| G24 | H | blocked + 工具外手改 | acknowledgeEdit | 重算哈希→proposed，哈希一致，需重批 |
+| G25 | H | resetSession | 无/有用户证据 | 无证据拒绝；有证据重置初始态 |
+| G26 | H | w4 原话含空白差异 | propose | 规范化后匹配通过 |
+| G27 | P | 规则注入 | 检查 | 含反绕开条款 |
 
 ## 13. 实施阶段建议
 
@@ -944,3 +972,4 @@ M3：项目层、旧数据导入、CI 分层、打包安装验证、发布流水
 | final-2 | 2026-12-09 | 采纳 1.0.x 方案讨论稿（1.0.1 部分）：§5.2-10 manual 信任边界、§6.1 装配同步试锁、§4.5-6 禁止动作检测边界 |
 | final-3 | 2026-12-09 | 采纳 1.0.x 方案讨论稿（1.1.0 部分）：§7.1 时序基准=事件 seq、§4.2 矩阵补全与强制接线、lite 状态门禁与验证/累计接线（§7）、verifying 瞬态、external-edit 事件、§5.5 最近引用暂缓、§5.4 相关性暂缓 |
 | final-4 | 2026-12-12 | 采纳 A+B 体验优化（1.2.0）：§0-9 就绪/反催铁律、新增 §5.6 就绪门槛与关键前提只读体检、§7 planmd_update.checkAssumption、§12-33/34/35 验收 |
+| final-5 | 2026-12-13 | 采纳恢复导向修复（1.3.0）：§0-10 拒绝给出口/反绕开、§5.2-11/12 w4 规范化与降级、§6.3-7 acknowledgeEdit、§7 resetSession、§8.3-8 blocked 恢复引导、§12-36~41 与 G22~G27 |
