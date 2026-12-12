@@ -394,3 +394,18 @@ test('A+B 探针失败不得 confirmed（where 查不存在工具）', async () 
   assert.equal(s.meta.status, 'clarifying')
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('R1 拒绝带出口 hint：W4 降级提示', async () => {
+  const h = harness()
+  const r = await h.call('planmd_propose', { ...draft, constraints: [{ id: 'r1', text: 'c', weight: 4 }] })
+  assert.equal(r.code, 'W4_NO_USER_EVIDENCE')
+  assert.ok(typeof r.hint === 'string' && r.hint.includes('w3'))
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('R2 w4 原话空白规范化匹配', async () => {
+  const h = harness({ msgs: [{ text: '核心要求 每窗口独立', step: 1 }] })
+  const r = await h.call('planmd_propose', { ...draft, constraints: [{ id: 'r1', text: '每窗口独立', weight: 4, quote: '核心要求  每窗口独立' }] })
+  assert.equal(r.ok, true)
+  rmSync(h.dir, { recursive: true, force: true })
+})

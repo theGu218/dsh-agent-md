@@ -24,7 +24,22 @@ export interface PlanHost {
 }
 type LogFn = (level: string, text: string, err?: unknown) => void
 const ok = (message: string) => ({ ok: true, message })
-const fail = (code: string, message: string) => ({ ok: false, code, message })
+const normText = (x: string) => x.replace(/\s+/g, ' ').trim()
+const HINTS: Record<string, string> = {
+  W4_NO_USER_EVIDENCE: 'w4 需用户逐字原话。出口：附用户真说过的原话；或降为 w3 附违反后果理由。勿绕开插件改文件。',
+  W4_IMMUTABLE_BY_MODEL: 'w4/lock 不可由模型降权解锁。出口：请用户手改或明确同意后再调整。',
+  APPROVE_NOT_READY: '出口：澄清阻塞问题 / 用 checkAssumption 体检关键前提；就绪后再请用户批准。',
+  APPROVE_SOURCE_NOT_USER: '出口：附草案之后用户真实说过的批准原话；勿用旧消息或助手消息。',
+  APPROVE_VERSION_STALE: '出口：计划已变更，请基于最新版本重新征得用户批准。',
+  NOT_PROPOSED: '出口：planmd_revise 重提计划可解除 blocked；或 acknowledgeEdit 接受手改。',
+  PLAN_NOT_READ: '出口：先 planmd_read 读取计划。',
+  PLAN_READ_STALE: '出口：契约已变更，重新 planmd_read。',
+  LITE_NO_USER_EVIDENCE: '出口：附用户原始指令原话。',
+  RESUME_NO_USER_EVIDENCE: '出口：附用户同意恢复的原话。',
+  REOPEN_NO_USER_EVIDENCE: '出口：附用户同意 reopen 的原话。',
+  SCOPE_VIOLATION: '出口：planmd_revise 修订范围/验收后重批；勿继续越界。',
+}
+const fail = (code: string, message: string, hint?: string) => ({ ok: false, code, message, hint: hint ?? HINTS[code] ?? '按规则走合法路径；勿绕开插件改 plan.md/state.json。' })
 
 export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify: { runVerify(v: unknown, cwd: string): Promise<{ ok: boolean, message?: string, evidence?: string }> }, log: LogFn, retention: number, liteFileLimit: number, allowVerify: boolean }) {
   const { store, host, verify, retention, liteFileLimit, allowVerify } = opts
@@ -64,7 +79,8 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
     if (err !== null) return err
     if (w === 4 && c.source !== 'manual') {
       const msgs = host.userMessages(exec?.agent)
-      if (!msgs.some((m) => m.text.includes(c.quote ?? ''))) return 'W4_NO_USER_EVIDENCE'
+      const q = normText(c.quote ?? '')
+      if (!msgs.some((m) => normText(m.text).includes(q))) return 'W4_NO_USER_EVIDENCE'
     }
     return null
   }
@@ -169,7 +185,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (quote === '') return fail('APPROVE_EMPTY_QUOTE', '批准原话不能为空。')
           const baseline = rt.proposed.seqBaseline
           if (typeof baseline !== 'number' || baseline < 0) { pushDiag(rt, rt.assemblyStep, 'APPROVE_BASELINE_UNAVAILABLE'); store.saveRuntime(sf, rt); return fail('APPROVE_BASELINE_UNAVAILABLE', '草案时序基线不可用（历史事件缺失），请重新 propose 或用户手改 approved。') }
-          const hit = host.userMessages(exec?.agent).some((m) => m.step > baseline && m.text.includes(quote))
+          const hit = host.userMessages(exec?.agent).some((m) => m.step > baseline && normText(m.text).includes(normText(quote)))
           if (!hit) { pushDiag(rt, rt.assemblyStep, 'APPROVE_SOURCE_NOT_USER'); store.saveRuntime(sf, rt); return fail('APPROVE_SOURCE_NOT_USER', '批准原话必须来自草案之后的真实用户消息。') }
           state.meta.status = nextPlanStatus(state.meta.status, 'approve')!
           store.savePlan(file, state)

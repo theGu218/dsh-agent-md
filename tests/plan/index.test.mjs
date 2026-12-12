@@ -107,3 +107,23 @@ test('P1-4 装配写路径加锁：锁忙时只渲染不落盘', async () => {
   assert.ok(store.readRuntime(sf).assemblyStep > before)
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('R3 blocked 注入含恢复引导', async () => {
+  const h = harness()
+  const call = (n, a = {}) => h.reg.get(n).execute(a, { agent: h.agent })
+  await call('planmd_propose', { goal: ['g'], constraints: [{ id: 'r1', text: 'c', weight: 2 }] })
+  const store = createPlanStore({ planDirRaw: '.planmd', log: () => {}, maxFileBytes: 0 })
+  const file = store.planFile(h.dir, 's1')
+  const s = store.readPlan(file); s.goal = ['外部手改']; store.savePlan(file, s)
+  const text = h.mem()
+  assert.ok(text.includes('blocked'))
+  assert.ok(text.includes('acknowledgeEdit') && text.includes('合法恢复'))
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('R6 规则含反绕开条款', () => {
+  const h = harness()
+  const rules = h.sections.get('plan-md-rules').text
+  assert.ok(rules.includes('严禁绕开') && rules.includes('hint'))
+  rmSync(h.dir, { recursive: true, force: true })
+})

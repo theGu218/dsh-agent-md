@@ -34,7 +34,7 @@ export function apply(ctx: any, config: any): void {
     const tools = toolsCtx.get('tools')
     if (tools === undefined || typeof tools.register !== 'function') return
     for (const d of definitions) {
-      toolsCtx.effect(() => tools.register({ name: d.name, description: d.description, parameters: d.parameters, output: { schema: { type: 'object', properties: { ok: { type: 'boolean' }, message: { type: 'string' }, code: { type: 'string' } }, required: ['message'], additionalProperties: true }, render: (_args: unknown, value: any) => [{ type: 'text', text: typeof value?.message === 'string' ? value.message : '（无输出）' }] }, execute: d.execute }), 'dsh-plan-md: ' + d.name)
+      toolsCtx.effect(() => tools.register({ name: d.name, description: d.description, parameters: d.parameters, output: { schema: { type: 'object', properties: { ok: { type: 'boolean' }, message: { type: 'string' }, code: { type: 'string' }, hint: { type: 'string' } }, required: ['message'], additionalProperties: true }, render: (_args: unknown, value: any) => [{ type: 'text', text: (typeof value?.message === 'string' ? value.message : '（无输出）') + (typeof value?.hint === 'string' && value.hint !== '' ? '\n' + value.hint : '') }] }, execute: d.execute }), 'dsh-plan-md: ' + d.name)
     }
   })
 

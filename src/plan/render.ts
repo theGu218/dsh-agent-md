@@ -13,6 +13,7 @@ export function renderProject(state: PlanState): string {
 /** 动态计划注入；折叠优先级 w4 > 当前块验收 > 阻塞问题 > 其余 > 完成统计（spec §8.3）。 */
 export function renderInjection(state: PlanState, rt: RuntimeState, maxChars: number): string {
   const tiers: string[] = []
+  if (state.meta.status === 'blocked') tiers.push('⚠ 计划被暂停（blocked）。合法恢复：① planmd_revise 重提计划（回 proposed 重批）；② 若因手改被锁，planmd_update.acknowledgeEdit 接受手改并重批；③ 实在坏了 planmd_update.resetSession 重置（需用户同意）。勿手改文件。')
   const w4 = state.constraints.filter((c) => c.weight === 4 || c.lock)
   if (w4.length > 0) tiers.push('用户核心约束：\n' + w4.map((c) => '- [' + c.id + '] w' + c.weight + ' 🔒 ' + c.text).join('\n'))
   const act = activeChunk(state)
