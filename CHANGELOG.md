@@ -2,6 +2,35 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.0] - 2026-12-13
+
+### Added
+
+- **恢复导向修复**（设计稿 §5.7，治"写不进→绕开→锁死"死循环）：
+  - R1 拒绝即带出口：fail 返回 hint 字段给出合法下一步（如 W4_NO_USER_EVIDENCE → 附真实原话或降 w3）；工具输出渲染含 hint。
+  - R3 blocked 恢复引导：注入置顶"如何解除"（revise / acknowledgeEdit / resetSession）。
+  - R4 planmd_update.acknowledgeEdit：接受工具外手改为新契约，重算哈希、递增版本、回 proposed 重批（无手改拒绝 NO_EXTERNAL_EDIT）。
+  - R5 planmd_update.resetSession：需用户原话证据，原子重置会话 plan.md+state.json 为初始态。
+  - R6 反绕开规则（规则 13）：严禁手改 plan.md/state.json；被拒按 hint 走；卡住走合法恢复或求助。
+
+### Changed
+
+- R2 w4 原话匹配空白规范化（折叠连续空白、去首尾）减少误拒，仍须真实用户子串、不做语义模糊；approve 原话匹配同样规范化。
+- 规则 5 澄清：w4 仅用于用户明确强调的核心要求；重要但非强调者写 w3 附理由。
+
+### Tests
+
+- 78 项 plan 测试全绿（新增 hint 出口 / w4 规范化 / blocked 引导 / 反绕开 / acknowledgeEdit / resetSession）。
+- 真实 DSH + 真实模型 E2E：手改 plan.md 触发 blocked → 模型按注入引导主动 acknowledgeEdit 恢复至 proposed（明确"未手改文件"）；resetSession 凭用户原话重置为 none。死循环打破，证据入仓 docs/evidence/。
+
+### Docs
+
+- 主设计稿 final-5（§0-10、§5.2-11/12、§5.7、§6.3-7、§7、§8.3-8、§12-36~41 / G22~G27）。
+
+### Notes
+
+- 核心承诺不松（不能自批 / w4 需证据 / 完成需证据 / 一次一块），只加合法出口。原生工具硬拦截仍为后续宿主级增强（方向 A：先用一阵再评估）。
+
 ## [1.2.0] - 2026-12-12
 
 ### Added

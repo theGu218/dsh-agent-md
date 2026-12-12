@@ -1,13 +1,13 @@
 # dsh-plan-md 交接文档
 
 日期：2026-12-09（v1.0.0 发布更新）
-状态：v1.2.0 已发布（A+B 就绪门槛 + 关键前提只读体检 + 反催促，真实宿主 E2E 背书）。1.0.1/1.1.0 已发。剩余增强见 §6。
+状态：v1.3.0 已发布（恢复导向：拒绝给出口 + acknowledgeEdit/resetSession + 反绕开，真实宿主 E2E 背书，死循环已治）。剩余增强见 §6。
 
 ## 1. 项目现状
 
 - 项目由 dsh-agent-md（会话记忆插件）重构为 **dsh-plan-md（执行合同插件）**。
-- npm：`@thegu218/dsh-plan-md@1.2.0` 已发布；旧包 `@thegu218/dsh-agent-md` 已 deprecated。
-- tag：`plan-md-v1.2.0`（新 tag 统一加 `plan-md-` 前缀）；里程碑 GitHub Release：plan-md-v1.0.0、plan-md-v1.1.0、plan-md-v1.2.0（1.0.1 补丁版不发 Release）。
+- npm：`@thegu218/dsh-plan-md@1.3.0` 已发布；旧包 `@thegu218/dsh-agent-md` 已 deprecated。
+- tag：`plan-md-v1.3.0`（新 tag 统一加 `plan-md-` 前缀）；里程碑 GitHub Release：v1.0.0 / v1.1.0 / v1.2.0 / v1.3.0（1.0.1 补丁版不发 Release）。
 - 仓库已改名 `theGu218/dsh-plan-md`；本地 remote、package.json repository/homepage/bugs、package-lock 均已同步。
 - CI：GitHub Actions ubuntu+windows 全绿；测试 = 52 项 plan（node:test）。
 - 入口：`dist/index.js` 导出 plan 插件（name=dsh-plan-md，工具 planmd_*，目录 .planmd/）。
@@ -62,7 +62,8 @@
 - ✅ 1.0.1：低风险加固（空 quote / manual / 无锁写 / CI 打包 / 禁止动作说明）。
 - ✅ 1.1.0：行为变更（时序基准 / 状态机接线 / lite 统计 / reopen / diag）+ 真实宿主 E2E。
 - ✅ 1.2.0：A+B 就绪门槛 + 关键前提只读体检 + 反催促 + 真实宿主 E2E。
-- 待办：宿主级硬拦截原生工具（治"绕开插件乱干"，需探测 DSH 拦截点）；CI 方案 B 确定性 provider E2E（PR 级，需探测 provider 接口）；注入预算实测。
+- ✅ 1.3.0：恢复导向（拒绝给出口 / acknowledgeEdit / resetSession / 反绕开）+ 真实宿主 E2E，治死循环。
+- 待办（方向 A：先用一阵再评估）：宿主级硬拦截原生工具（治"绕开插件乱干"，需探测 DSH 拦截点）；CI 方案 B 确定性 provider E2E；注入预算实测。
 
 ## 7. 探测环境与方法（可复用）
 
