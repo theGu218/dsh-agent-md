@@ -83,3 +83,14 @@ test('CRLF 兼容', () => {
   const b = parsePlan(md)
   assert.equal(b.chunks[0].acceptance, '未批准不能执行')
 })
+
+test('P2-1 特殊字符/多行往返不损坏', () => {
+  const s = emptyPlan('plan')
+  s.constraints = [{ id: 'r1', text: '约束', weight: 4, lock: true, reason: '含"引号"和-->箭头', source: 'user', quote: '第一行\n第二行 "q" -->' }]
+  s.liteRecords = [{ id: 'l1', goal: '目标', acceptance: '验收\n多行', approvalQuote: '批准 "x" -->\n第二行', evidence: [], atStep: 1, files: [] }]
+  const b = parsePlan(serializePlan(s))
+  assert.equal(b.constraints[0].quote, '第一行 第二行 "q" -->')
+  assert.equal(b.constraints[0].reason, '含"引号"和-->箭头')
+  assert.equal(b.liteRecords[0].approvalQuote, '批准 "x" --> 第二行')
+  assert.equal(b.liteRecords[0].acceptance, '验收 多行')
+})

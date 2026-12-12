@@ -28,6 +28,11 @@ function num(s: string, name: string, dflt: number): number {
 function weight(n: number): Weight {
   return (n >= 0 && n <= 4 ? n : 1) as Weight
 }
+/** 单行折叠：多行/连续空白折为单空格（防换行破坏行解析）。 */
+function oneLine(s: string): string { return String(s).replace(/\s+/g, ' ').trim() }
+/** 注释属性转义：去掉裸 " 与 >，防提前截断 attr/注释。 */
+function escAttr(s: string): string { return oneLine(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/>/g, '&gt;') }
+function unescAttr(s: string): string { return s.replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&') }
 
 /** 解析 plan.md；手写正文保留并计入契约（spec 必修2）。 */
 export function parsePlan(md: string): PlanState {
@@ -73,7 +78,7 @@ export function parsePlan(md: string): PlanState {
       const text = line.replace(/^- /, '').replace(/<!--r:.*-->/, '').trim()
       if (rm) {
         const rest = rm[3]
-        state.constraints.push({ id: rm[1], text, weight: weight(Number(rm[2])), lock: flag(rest, 'lock'), reason: attr(rest, 'reason'), source: ((/source=(\w+)/.exec(rest)?.[1]) || 'model') as Constraint['source'], quote: attr(rest, 'quote') })
+        state.constraints.push({ id: rm[1], text, weight: weight(Number(rm[2])), lock: flag(rest, 'lock'), reason: unescAttr(attr(rest, 'reason')), source: ((/source=(\w+)/.exec(rest)?.[1]) || 'model') as Constraint['source'], quote: unescAttr(attr(rest, 'quote')) })
       } else if (text) {
         state.constraints.push({ id: 'hw' + (++hw), text, weight: 2, lock: false, reason: '', source: 'manual', quote: '' })
       }
@@ -167,8 +172,8 @@ function chunkLines(c: Chunk): string[] {
   if (c.prevWeight !== undefined) meta += ' prevWeight=' + c.prevWeight
   if (c.protected === true) meta += ' protected'
   meta += '-->'
-  const out = ['- [' + box + '] ' + c.id + ' ' + c.title + ' ' + meta]
-  if (c.acceptance) out.push('  验收：' + c.acceptance)
+  const out = ['- [' + box + '] ' + c.id + ' ' + oneLine(c.title) + ' ' + meta]
+  if (c.acceptance) out.push('  验收：' + oneLine(c.acceptance))
   if (c.scope.allow.length) out.push('  范围：' + c.scope.allow.join('、'))
   if (c.scope.exceptions.length) out.push('  例外：' + c.scope.exceptions.join('、'))
   if (c.scope.forbidden.length) out.push('  禁止：' + c.scope.forbidden.join('、'))
@@ -185,9 +190,9 @@ export function serializePlan(state: PlanState): string {
   sec('已确认约束', state.constraints.map((c) => {
     if (c.source === 'manual' && c.id.startsWith('hw')) return '- ' + c.text
     let meta = '<!--r:' + c.id + ' w' + c.weight + (c.lock ? ' lock' : '') + ' source=' + c.source
-    if (c.quote) meta += ' quote="' + c.quote + '"'
-    if (c.reason) meta += ' reason="' + c.reason + '"'
-    return '- ' + c.text + ' ' + meta + '-->'
+    if (c.quote) meta += ' quote="' + escAttr(c.quote) + '"'
+    if (c.reason) meta += ' reason="' + escAttr(c.reason) + '"'
+    return '- ' + oneLine(c.text) + ' ' + meta + '-->'
   }))
   sec('假设', state.assumptions.map((a) => a.id.startsWith('hw') ? '- ' + a.text : '- ' + a.text + ' <!--a:' + a.id + (a.critical ? ' critical' : '') + '-->'))
   sec('待澄清', state.openQuestions.length ? state.openQuestions.map((t) => '- ' + t) : ['- 无阻塞性问题。'])
@@ -195,7 +200,7 @@ export function serializePlan(state: PlanState): string {
   const w0 = state.chunks.filter((c) => c.weight === 0)
   sec('分块计划', active.flatMap(chunkLines))
   sec('已完成待清理（w0）', w0.flatMap(chunkLines))
-  sec('轻量任务记录', state.liteRecords.flatMap((l) => ['- ' + l.goal + ' <!--l:' + l.id + ' step=' + l.atStep + (l.files && l.files.length > 0 ? ' files=' + l.files.join(',') : '') + '-->', '  验收：' + l.acceptance, '  批准：' + l.approvalQuote]))
+  sec('轻量任务记录', state.liteRecords.flatMap((l) => ['- ' + l.goal + ' <!--l:' + l.id + ' step=' + l.atStep + (l.files && l.files.length > 0 ? ' files=' + l.files.join(',') : '') + '-->', '  验收：' + oneLine(l.acceptance), '  批准：' + oneLine(l.approvalQuote)]))
   const ev: string[] = []
   for (const c of state.chunks) for (const e of c.evidence) ev.push(evidenceLine(c.id, e))
   for (const l of state.liteRecords) for (const e of l.evidence) ev.push(evidenceLine(l.id, e))
@@ -209,5 +214,5 @@ function evidenceLine(id: string, e: EvidenceRecord): string {
   if (e.exitCode !== undefined) meta += ' exit=' + e.exitCode
   if (e.outputHash) meta += ' hash="' + e.outputHash + '"'
   if (e.argv) meta += ' argv="' + e.argv.join(' ') + '"'
-  return '- ' + id + '：' + e.summary + ' ' + meta + '-->'
+  return '- ' + id + '：' + oneLine(e.summary) + ' ' + meta + '-->'
 }
