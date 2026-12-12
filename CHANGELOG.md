@@ -2,6 +2,32 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.1] - 2026-12-13
+
+### Fixed（止血热修：不动哈希算法与工具 Schema，老用户无感升级）
+
+- **P0-1** readPlan 返回深克隆，杜绝失败调用污染内存缓存。
+- **P0-2** reopenChunk 补算 planHash；w0 生命周期（enterW0/cleanupW0/reopenW0）同步刷新读取记录，消除 reopen 误锁与跨块 PLAN_READ_STALE（G04 外部手改门禁保留）。
+- **P0-3** 契约修订使计划离开执行态时 active/verifying 块转 partial 并释放旧基线；重批后可重启 partial 块，杜绝 ACTIVE_CHUNK_EXISTS 卡死。
+- **P1-1** 范围检测补 4 盲区：lite 删文件、期间 git commit 差量、-uall 不折叠新目录、中文路径不转义、子目录 cwd 前缀剥离。
+- **P1-2** allowVerify=false 时显式传 verify 一律拒绝 VERIFY_DISABLED，不再静默标 done。
+- **P2-1** Markdown 单行折叠 + 注释属性转义，特殊字符/多行往返不损坏。
+- **P2-2** state.json 损坏失败关闭不静默覆盖；注入预算负索引修复 + 项目共识占比上限。
+- **P2-3** lite/resume/reopen 原话空白规范化全覆盖；非法状态转移返回结构化 STATE_TRANSITION_INVALID + 出口。
+
+### Tests
+
+- 93 项 plan 测试全绿（新增缓存隔离/w0 同步/partial 重启/验收防呆/规范化/往返/损坏关闭/预算/范围 6 场景）。
+- 真实 DSH + 模型 E2E：两块计划连续推进，c1 进 w0 后 start c2 无 PLAN_READ_STALE，最终 completed。证据入仓 docs/evidence/。
+
+### Docs
+
+- 主设计稿补 P0-3 partial 重启、P1-2 验收防呆约定（final-5.1）。
+
+### Notes
+
+- 来源：外部 agent 分析，经逐条代码核实后取其精华；P1-3 哈希改动与 P2-4 Schema 留待 v1.4.0（需迁移方案）。
+
 ## [1.3.0] - 2026-12-13
 
 ### Added
