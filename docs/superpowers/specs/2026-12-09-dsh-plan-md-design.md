@@ -126,7 +126,7 @@ completed    所有必要块完成并有证据
 
 模型工具不能直接把计划写成 approved。用户手改 approved 视为用户显式批准，但必须记录来源为 manual。
 
-非法转移一律拒绝，并返回当前合法目标状态集合。全部转移经 state.ts 矩阵强制（planEvent/chunkEvent），非法转移失败关闭。propose/revise 自执行/批准等态经 contract-change→revising→revise-done 回到 proposed；lite 仅允许 none/clarifying/proposed/approved/completed 态写入（executing/revising/blocked 拒绝 LITE_STATUS_INVALID）。verifying 为 verify_chunk 锁内瞬态（内存进入、终态原子落盘），不单独持久化。外部修改检测仅在非 blocked 态触发，避免重复变更记录。
+非法转移一律拒绝，并返回当前合法目标状态集合。全部转移经 state.ts 矩阵强制（planEvent/chunkEvent），非法转移失败关闭。propose/revise 自执行/批准等态经 contract-change→revising→revise-done 回到 proposed；lite 仅允许 none/clarifying/proposed/approved/completed 态写入（executing/revising/blocked 拒绝 LITE_STATUS_INVALID）。verifying 为 verify_chunk 锁内瞬态（内存进入、终态原子落盘），不单独持久化。外部修改检测仅在非 blocked 态触发，避免重复变更记录。契约修订（propose/revise/acknowledgeEdit）使计划离开执行态时，active/verifying 块经 interrupt 转 partial 并释放旧 frozen；重批后 planmd_start_chunk 可重启 partial 块（resume→active，重建基线，保留证据与自修计数）。
 
 revising 不直接到 approved；修订后必须回到 proposed，再走用户批准。这是有意设计，确保关键变更重新批准。
 

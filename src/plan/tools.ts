@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import type { PlanStore } from './store.js'
+import type { PlanStore, RuntimeState } from './store.js'
 import { pushDiag } from './store.js'
 import type { PlanState, Constraint, Chunk, Weight } from './types.js'
 import { activeChunk, canStartChunk, nextPlanStatus, nextChunkStatus, planReady } from './state.js'
@@ -72,6 +72,15 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
     } else {
       planEvent(state, 'contract-change')
       planEvent(state, target === 'clarifying' ? 'ambiguity' : 'revise-done')
+    }
+  }
+  /** 契约修订使计划离开执行态时，把 active/verifying 块转 partial 并释放过期基线（spec §4.3/§4.6）。 */
+  function interruptActiveForRevision(state: PlanState, rt: RuntimeState): void {
+    for (const c of state.chunks) {
+      if (c.status === 'active' || c.status === 'verifying') {
+        chunkEvent(c, 'interrupt')
+        delete rt.frozen[c.id]
+      }
     }
   }
   function checkWeight(w: Weight, c: { reason?: string, source?: Constraint['source'], quote?: string }, exec: any): string | null {
@@ -162,6 +171,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           state.meta = bumped.meta
           const rd = planReady(state, rt)
           routeDraft(state, rd.ready ? 'proposed' : 'clarifying')
+          interruptActiveForRevision(state, rt)
           state.meta.mode = 'full'
           rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
@@ -209,6 +219,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           state.meta = bumped.meta
           const rd = planReady(state, rt)
           routeDraft(state, rd.ready ? 'proposed' : 'clarifying')
+          interruptActiveForRevision(state, rt)
           state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：修订（' + String(args.reason) + '），待重新批准')
           rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
           store.savePlan(file, state); store.saveRuntime(sf, rt)
@@ -229,6 +240,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
             const bumped = withContractVersion(state, state.meta.planHash)
             state.meta = bumped.meta
             routeDraft(state, 'proposed')
+            interruptActiveForRevision(state, rt)
             state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：接受工具外修改，契约更新，待重新批准')
             rt.proposed = { step: rt.assemblyStep, seqBaseline: host.latestSeq(exec?.agent), planVersion: state.meta.planVersion, planHash: state.meta.planHash }
             store.savePlan(file, state); store.saveRuntime(sf, rt)
@@ -305,7 +317,7 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           const gate = canStartChunk(state, String(args.id))
           if (!gate.ok) return fail(gate.code!, '启动被拒：' + gate.code)
           const chunk = state.chunks.find((c) => c.id === args.id)!
-          chunkEvent(chunk, 'start')
+          chunkEvent(chunk, chunk.status === 'partial' ? 'resume' : 'start')
           chunk.repairCount = rt.repairs[chunk.id] ?? 0
           planEvent(state, 'start')
           rt.frozen[chunk.id] = { acceptance: chunk.acceptance, scope: JSON.stringify(chunk.scope), baseline: snapshot(cwd) }

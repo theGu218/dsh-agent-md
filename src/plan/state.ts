@@ -62,7 +62,7 @@ export function canStartChunk(state: PlanState, chunkId: string): { ok: boolean,
   if (activeChunk(state) !== undefined) return { ok: false, code: 'ACTIVE_CHUNK_EXISTS' }
   const chunk = state.chunks.find((c) => c.id === chunkId)
   if (chunk === undefined) return { ok: false, code: 'CHUNK_NOT_FOUND' }
-  if (chunk.status !== 'pending') return { ok: false, code: 'CHUNK_NOT_PENDING' }
+  if (chunk.status !== 'pending' && chunk.status !== 'partial') return { ok: false, code: 'CHUNK_NOT_PENDING' }
   if (!depsMet(state, chunk)) return { ok: false, code: 'DEPS_UNMET' }
   return { ok: true }
 }
