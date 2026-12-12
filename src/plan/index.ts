@@ -62,8 +62,9 @@ export function apply(ctx: any, config: any): void {
           pushDiag(rt, rt.assemblyStep, '外部契约修改 → blocked')
           dirty = true
         }
+        const prevMeta = { ...state.meta }
         const removed = cleanupW0(state, rt, rt.assemblyStep)
-        if (removed.length > 0) { state.meta.planHash = contractHash(state); pushDiag(rt, rt.assemblyStep, 'w0 清理：' + removed.join(',')); dirty = true }
+        if (removed.length > 0) { state.meta.planHash = contractHash(state); store.syncReadMarkIfCurrent(file, prevMeta, state.meta); pushDiag(rt, rt.assemblyStep, 'w0 清理：' + removed.join(',')); dirty = true }
         if (dirty) store.savePlan(file, state)
         if (!sub || dirty) store.saveRuntime(sf, rt)
       })

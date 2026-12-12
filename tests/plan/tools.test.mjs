@@ -454,3 +454,37 @@ test('P0-1 失败 propose 不污染内存缓存', async () => {
   assert.deepEqual(h.store.readPlan(file).goal, before)
   rmSync(h.dir, { recursive: true, force: true })
 })
+
+test('P0-2 跨块进 w0 后启动下一块不误报 PLAN_READ_STALE', async () => {
+  const h = harness()
+  gitInit(h.dir)
+  const two = { goal: ['g'], chunks: [
+    { id: 'c1', title: 'a', weight: 2, acceptance: 'a', scope: { allow: ['src/**'], exceptions: [], forbidden: [] }, deps: [] },
+    { id: 'c2', title: 'b', weight: 2, acceptance: 'b', scope: { allow: ['src/**'], exceptions: [], forbidden: [] }, deps: [] }] }
+  await h.call('planmd_propose', two)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  await h.call('planmd_start_chunk', { id: 'c1' })
+  mkdirSync(join(h.dir, 'src'), { recursive: true }); writeFileSync(join(h.dir, 'src', 'a.ts'), 'x')
+  await h.call('planmd_verify_chunk', { id: 'c1', result: 'pass' })
+  assert.equal((await h.call('planmd_start_chunk', { id: 'c2' })).ok, true)
+  rmSync(h.dir, { recursive: true, force: true })
+})
+
+test('P0-2 reopen 后哈希一致且读取记录同步（不误锁）', async () => {
+  const h = harness()
+  gitInit(h.dir)
+  await h.call('planmd_propose', draft)
+  await h.call('planmd_approve', { quote: '可以，按这个做' })
+  await h.call('planmd_read')
+  await h.call('planmd_start_chunk', { id: 'c1' })
+  mkdirSync(join(h.dir, 'src'), { recursive: true }); writeFileSync(join(h.dir, 'src', 'a.ts'), 'x')
+  await h.call('planmd_verify_chunk', { id: 'c1', result: 'pass' })
+  assert.equal((await h.call('planmd_update', { reopenChunk: 'c1', userQuote: '可以，按这个做' })).ok, true)
+  const file = h.store.planFile(h.dir, 's')
+  const s = h.store.readPlan(file)
+  const { contractHash } = await import('../../dist/plan/contract.js')
+  assert.equal(s.meta.planHash, contractHash(s))
+  assert.equal(h.store.readStatus(file, s.meta), 'current')
+  rmSync(h.dir, { recursive: true, force: true })
+})

@@ -276,9 +276,12 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
           if (args.reopenChunk !== undefined) {
             const quote = String(args.userQuote ?? '')
             if (quote.trim() === '' || !host.userMessages(exec?.agent).some((m) => m.text.includes(quote))) return fail('REOPEN_NO_USER_EVIDENCE', 'reopen 必须用户原话证据。')
+            const prevMeta = { ...state.meta }
             const c = reopenW0(state, String(args.reopenChunk))
             if (c === null) return fail('REOPEN_NOT_AVAILABLE', '该项不是 w0 或已清理只剩 tombstone；请基于 tombstone 新建块（propose/revise）。')
             if (state.meta.status === 'completed') planEvent(state, 'reopen')
+            state.meta.planHash = contractHash(state)
+            store.syncReadMarkIfCurrent(file, prevMeta, state.meta)
             state.changeLog.push('assemblyStep ' + rt.assemblyStep + '：用户 reopen 块 ' + c.id)
             store.savePlan(file, state)
             return ok('块 ' + c.id + ' 已重新打开（权重恢复 ' + c.weight + '，观察期清零）。')
@@ -385,10 +388,12 @@ export function createPlanTools(opts: { store: PlanStore, host: PlanHost, verify
             store.savePlan(file, state); store.saveRuntime(sf, rt)
             return ok('自验失败，自修计数 ' + chunk.repairCount + '。')
           }
+          const prevMeta = { ...state.meta }
           const objective = hasObjective(chunk.evidence)
           chunkEvent(chunk, objective ? 'pass' : 'unverified')
           if (objective) enterW0(chunk, rt.assemblyStep, retention)
           state.meta.planHash = contractHash(state)
+          store.syncReadMarkIfCurrent(file, prevMeta, state.meta)
           const required = state.chunks.filter((c) => c.status !== 'skipped')
           if (required.every((c) => c.status === 'done' || c.status === 'done-unverified')) planEvent(state, 'complete')
           store.savePlan(file, state); store.saveRuntime(sf, rt)

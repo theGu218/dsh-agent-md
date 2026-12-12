@@ -207,6 +207,15 @@ export function createPlanStore(opts: { planDirRaw: unknown, log: LogFn, maxFile
     saveRuntime(sf, emptyRuntime())
   }
 
-  return { withFileLock, tryWithFileLockSync, planDir, sessionDir, planFile, stateFile, projectFile, readPlan, savePlan, readRuntime, saveRuntime, markRead, isReadCurrent, readStatus, bumpStep, resetSession }
+  /** 插件自身 w0 生命周期迁移引起 planHash 变化时，同步刷新已匹配的读取记录；外部手改/revise 不走此路，G04 保留。 */
+  function syncReadMarkIfCurrent(file: string, prevMeta: PlanMeta, nextMeta: PlanMeta): void {
+    const dir = dirname(file)
+    const prevKey = prevMeta.planId + ':' + prevMeta.planVersion + ':' + prevMeta.planHash
+    if (readMarks.get(dir) === prevKey) {
+      readMarks.set(dir, nextMeta.planId + ':' + nextMeta.planVersion + ':' + nextMeta.planHash)
+    }
+  }
+
+  return { withFileLock, tryWithFileLockSync, planDir, sessionDir, planFile, stateFile, projectFile, readPlan, savePlan, readRuntime, saveRuntime, markRead, isReadCurrent, readStatus, bumpStep, resetSession, syncReadMarkIfCurrent }
 }
 export type PlanStore = ReturnType<typeof createPlanStore>
